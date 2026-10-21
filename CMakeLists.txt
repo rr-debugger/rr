@@ -1488,6 +1488,7 @@ set(BASIC_TESTS
   x86/seccomp_stop_remote_syscall
   seccomp_tsync
   seccomp_veto_exec
+  seccomp_veto_exit
   x86/self_modifying_code
   x86/self_modifying_code_mmap
   x86/self_modifying_code_wx
