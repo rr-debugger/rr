@@ -1405,6 +1405,7 @@ set(BASIC_TESTS
   ptrace_attach_thread_running
   ptrace_breakpoint
   ptrace_change_patched_syscall
+  ptrace_change_restarted_syscall
   x86/ptrace_debug_regs
   ptrace_event_stop_sigcont
   ptrace_exec
@@ -1480,6 +1481,7 @@ set(BASIC_TESTS
   seccomp_cloning
   seccomp_clone_fail
   seccomp_desched
+  seccomp_errno_restarted_syscall
   arm/seccomp_errno_x7
   seccomp_ip_high_bits
   seccomp_kill_clone
