@@ -16,8 +16,14 @@
    - At the fourth site, SIGUSR1's handler moves the restart to another
      syscall instruction, which continues at the end of the site, and
      makes it a FUTEX_WAKE.
+   - At the fifth and sixth sites, SIGUSR1's handler changes the futex word
+     to one that a seccomp filter it installs refuses with
+     SECCOMP_RET_ERRNO, so that the restart fails. At the sixth it also
+     moves the restart to another syscall instruction, which continues at
+     the end of the site.
    Each site must return the last syscall's result, and rr must have
-   patched each site when it returns. */
+   patched each site when it returns, except the fifth, which rr patches at
+   the next syscall made there. */
 
 #if defined(__x86_64__)
 
@@ -46,26 +52,64 @@ FUTEX_SITE(futex_site_new_syscall)
 FUTEX_SITE(futex_site_no_restart)
 FUTEX_SITE(futex_site_new_word)
 FUTEX_SITE(futex_site_moved)
+FUTEX_SITE(futex_site_refused)
+FUTEX_SITE(futex_site_refused_moved)
 
-/* A syscall instruction outside the sites, which continues at the end of
-   futex_site_moved. rr looks for hooks in the bytes around a syscall
-   instruction; the ud2 before this one and the jmp after it match none. */
+/* Syscall instructions outside the sites, which continue at the end of
+   futex_site_moved and futex_site_refused_moved. rr looks for hooks in the
+   bytes around a syscall instruction; the ud2 before each one and the jmp
+   after it match none. */
 extern char moved_syscall[] __attribute__((visibility("hidden")));
+extern char refused_moved_syscall[] __attribute__((visibility("hidden")));
 __asm__(".pushsection .text\n\t"
         "ud2\n"
         "moved_syscall:\n\t"
         "syscall\n\t"
         "jmp futex_site_moved_end\n\t"
+        "ud2\n"
+        "refused_moved_syscall:\n\t"
+        "syscall\n\t"
+        "jmp futex_site_refused_moved_end\n\t"
         ".popsection\n\t");
 
-enum TestCase { NEW_SYSCALL, NO_RESTART, NEW_WORD, MOVED };
+enum TestCase {
+  NEW_SYSCALL,
+  NO_RESTART,
+  NEW_WORD,
+  MOVED,
+  REFUSED,
+  REFUSED_MOVED
+};
 
 static int word_a;
 static int word_b;
+static int refused_words[2];
 static int other_word;
 static pid_t main_tid;
 static enum TestCase test_case;
 static int usr2_count;
+
+/* Make futex()es of |word| fail with E2BIG. */
+static void refuse_futex(int* word) {
+  uintptr_t w = (uintptr_t)word;
+  struct sock_filter filter[] = {
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_futex, 0, 5),
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+             offsetof(struct seccomp_data, args[0])),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)w, 0, 3),
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+             offsetof(struct seccomp_data, args[0]) + sizeof(uint32_t)),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)(w >> 32), 0, 1),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | E2BIG),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
+  };
+  struct sock_fprog prog = {
+    .len = (unsigned short)(sizeof(filter) / sizeof(filter[0])),
+    .filter = filter,
+  };
+  test_assert(0 == syscall(RR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog));
+}
 
 static void handle_usr1(__attribute__((unused)) int sig,
                         __attribute__((unused)) siginfo_t* si, void* user) {
@@ -84,6 +128,15 @@ static void handle_usr1(__attribute__((unused)) int sig,
       ctx->uc_mcontext.gregs[REG_RDI] = (long)&other_word;
       ctx->uc_mcontext.gregs[REG_RSI] = FUTEX_WAKE;
       ctx->uc_mcontext.gregs[REG_RDX] = 1;
+      break;
+    case REFUSED:
+      ctx->uc_mcontext.gregs[REG_RDI] = (long)&refused_words[0];
+      refuse_futex(&refused_words[0]);
+      break;
+    case REFUSED_MOVED:
+      ctx->uc_mcontext.gregs[REG_RIP] = (long)refused_moved_syscall;
+      ctx->uc_mcontext.gregs[REG_RDI] = (long)&refused_words[1];
+      refuse_futex(&refused_words[1]);
       break;
     default:
       test_assert(0);
@@ -182,6 +235,21 @@ int main(void) {
   test_assert(0 == futex_site_moved(&word_a, FUTEX_WAIT, 0));
   test_assert(0 == pthread_join(thread, NULL));
   check_patched(futex_site_moved, futex_site_moved_start, patched);
+
+  test_assert(0 == prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
+  __atomic_store_n(&test_case, REFUSED, __ATOMIC_SEQ_CST);
+  test_assert(0 == pthread_create(&thread, NULL, signal_thread, NULL));
+  test_assert(-E2BIG == futex_site_refused(&word_a, FUTEX_WAIT, 0));
+  test_assert(0 == pthread_join(thread, NULL));
+  test_assert(0 == futex_site_refused(&other_word, FUTEX_WAKE, 1));
+  check_patched(futex_site_refused, futex_site_refused_start, patched);
+
+  __atomic_store_n(&test_case, REFUSED_MOVED, __ATOMIC_SEQ_CST);
+  test_assert(0 == pthread_create(&thread, NULL, signal_thread, NULL));
+  test_assert(-E2BIG == futex_site_refused_moved(&word_a, FUTEX_WAIT, 0));
+  test_assert(0 == pthread_join(thread, NULL));
+  check_patched(futex_site_refused_moved, futex_site_refused_moved_start,
+                patched);
 
   atomic_puts("EXIT-SUCCESS");
   return 0;
