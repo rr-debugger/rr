@@ -39,7 +39,6 @@ public:
     ProcStat,
     RRPage,
     ODirect,
-    BpfMap,
     PidFd,
   };
 

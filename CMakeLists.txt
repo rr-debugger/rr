@@ -1111,6 +1111,7 @@ set(BASIC_TESTS
   block_open
   bpf
   bpf_map
+  bpf_map_percpu_scm
   bpf_prog_map
   bpf_query
   brk

@@ -58,6 +58,10 @@ public:
   // information is not available or relevant.
   const std::vector<CPUGroup>& cpu_groups() const { return cpu_groups_; }
 
+  // The kernel's num_possible_cpus(): the number of CPUs in
+  // /sys/devices/system/cpu/possible.
+  static int num_possible_cpus();
+
 private:
   CPUs();
 

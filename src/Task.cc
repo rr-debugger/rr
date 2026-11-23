@@ -3017,28 +3017,36 @@ static void copy_tls(const Task::CapturedState& state,
   RR_ARCH_FUNCTION(copy_tls_arch, remote.arch(), state, remote);
 }
 
-static int64_t fdinfo_field(Task* t, int fd, const char* field, bool must_exist,
-                            int base = 10) {
+/**
+ * Returns the values of |fields| (each including its ':') in the fdinfo of
+ * |fd|, -1 for each field it doesn't have. If |fd| is not open, asserts if
+ * |must_exist| and otherwise returns -1 for every field.
+ */
+static vector<int64_t> fdinfo_fields(Task* t, int fd,
+                                     const vector<const char*>& fields,
+                                     bool must_exist, int base = 10) {
+  vector<int64_t> values(fields.size(), -1);
   char buf[1024];
   sprintf(buf, "/proc/%d/fdinfo/%d", t->tid, fd);
   ScopedFd info(buf, O_RDONLY);
   if (must_exist) {
     ASSERT(t, info.is_open()) << "Can't open " << buf;
   } else if (!info.is_open()) {
-    return -1;
+    return values;
   }
   ssize_t bytes = read(info, buf, sizeof(buf) - 1);
   ASSERT(t, bytes > 0);
   buf[bytes] = 0;
 
   char* p = buf;
-  size_t field_len = strlen(field);
   while (*p) {
-    if (strncmp(p, field, field_len) == 0) {
-      char* end;
-      long long int r = strtoll(p + field_len, &end, base);
-      ASSERT(t, *end == 0 || *end == '\n');
-      return r;
+    for (size_t i = 0; i < fields.size(); ++i) {
+      size_t field_len = strlen(fields[i]);
+      if (strncmp(p, fields[i], field_len) == 0) {
+        char* end;
+        values[i] = strtoll(p + field_len, &end, base);
+        ASSERT(t, *end == 0 || *end == '\n');
+      }
     }
     while (*p) {
       if (*p == '\n') {
@@ -3048,7 +3056,12 @@ static int64_t fdinfo_field(Task* t, int fd, const char* field, bool must_exist,
       ++p;
     }
   }
-  return -1;
+  return values;
+}
+
+static int64_t fdinfo_field(Task* t, int fd, const char* field, bool must_exist,
+                            int base = 10) {
+  return fdinfo_fields(t, fd, { field }, must_exist, base)[0];
 }
 
 int64_t Task::fd_offset(int fd) {
@@ -3057,6 +3070,11 @@ int64_t Task::fd_offset(int fd) {
 
 pid_t Task::pid_of_pidfd(int fd) {
   return fdinfo_field(this, fd, "Pid:", false);
+}
+
+vector<int64_t> Task::fdinfo_values(int fd,
+                                    const vector<const char*>& fields) {
+  return fdinfo_fields(this, fd, fields, false);
 }
 
 int Task::fd_flags(int fd) {

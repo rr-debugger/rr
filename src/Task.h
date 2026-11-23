@@ -260,6 +260,13 @@ public:
    */
   pid_t pid_of_pidfd(int fd);
   /**
+   * Get the decimal values of |fields| (e.g. "map_type:") in the fdinfo of
+   * |fd|, reading it once: -1 for each field its fdinfo doesn't have, or for
+   * every field if |fd| is not open.
+   */
+  std::vector<int64_t> fdinfo_values(int fd,
+                                     const std::vector<const char*>& fields);
+  /**
    * Get the file status flags of |fd| (as open(2) takes them, including the
    * access mode), or -1 if |fd| is not open.
    */
