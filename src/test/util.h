@@ -478,6 +478,43 @@ inline static int task_has_pending_signal(pid_t tid, int sig) {
 }
 
 /**
+ * Returns the number of CPUs in /sys/devices/system/cpu/possible (a list of
+ * ranges, e.g. "0-3,8-11"), the number the kernel sizes per-CPU data by.
+ */
+inline static int num_possible_cpus(void) {
+  char buf[4096];
+  char* p = buf;
+  int count = 0;
+  int fd;
+  ssize_t len;
+
+  fd = open("/sys/devices/system/cpu/possible", O_RDONLY);
+  test_assert(fd >= 0);
+  len = read(fd, buf, sizeof(buf) - 1);
+  test_assert(len > 0);
+  buf[len] = 0;
+  test_assert(0 == close(fd));
+  while (1) {
+    char* end;
+    long first = strtol(p, &end, 10);
+    long last = first;
+    test_assert(end != p);
+    if (*end == '-') {
+      p = end + 1;
+      last = strtol(p, &end, 10);
+      test_assert(end != p);
+    }
+    test_assert(last >= first);
+    count += last - first + 1;
+    if (*end != ',') {
+      break;
+    }
+    p = end + 1;
+  }
+  return count;
+}
+
+/**
  * Represents syscall params.  Makes it simpler to pass them around,
  * and avoids pushing/popping all the data for calls.
  */

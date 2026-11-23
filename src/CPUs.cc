@@ -3,6 +3,7 @@
 #include "CPUs.h"
 
 #include <sched.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include <filesystem>
@@ -129,6 +130,38 @@ std::vector<int> CPUs::initial_affinity() const {
     }
   }
   return result;
+}
+
+int CPUs::num_possible_cpus() {
+  static int count = 0;
+  if (count) {
+    return count;
+  }
+  // The file holds a list of ranges, e.g. "0-3,8-11".
+  ifstream file("/sys/devices/system/cpu/possible");
+  string s;
+  if (!getline(file, s)) {
+    FATAL() << "Can't read /sys/devices/system/cpu/possible";
+  }
+  const char* p = s.c_str();
+  while (true) {
+    char* end;
+    long first = strtol(p, &end, 10);
+    long last = first;
+    if (end != p && *end == '-') {
+      p = end + 1;
+      last = strtol(p, &end, 10);
+    }
+    if (end == p || last < first) {
+      FATAL() << "Can't parse /sys/devices/system/cpu/possible: " << s;
+    }
+    count += last - first + 1;
+    if (*end != ',') {
+      break;
+    }
+    p = end + 1;
+  }
+  return count;
 }
 
 bool CPUs::set_affinity_to_cpu(int cpu) {

@@ -130,7 +130,6 @@ std::string file_monitor_type_name(FileMonitor::Type t) {
     CASE(ProcStat);
     CASE(RRPage);
     CASE(ODirect);
-    CASE(BpfMap);
     CASE(PidFd);
     default:
       FATAL() << "Unknown type " << (int)t;

@@ -76,7 +76,6 @@
 #include "preload/preload_interface.h"
 
 #include "AutoRemoteSyscalls.h"
-#include "BpfMapMonitor.h"
 #include "CPUs.h"
 #include "DiversionSession.h"
 #include "ElfReader.h"
@@ -2299,15 +2298,50 @@ static Switchable prepare_ioctl(RecordTask* t,
   return PREVENT_SWITCH;
 }
 
-template <typename Arch> static BpfMapMonitor* bpf_map_monitor(RecordTask* t,
-    TaskSyscallState& syscall_state, remote_ptr<typename Arch::bpf_attr>* argsp_out) {
-  auto argsp = syscall_state.reg_parameter<typename Arch::bpf_attr>(2, IN);
-  auto args = t->read_mem(argsp);
-  FileMonitor* monitor = t->fd_table()->get_monitor(args.map_fd);
-  ASSERT(t, monitor) << "We need a BpfMapMonitor to handle this, but couldn't find it for fd " << args.map_fd;
-  ASSERT(t, monitor->type() == FileMonitor::BpfMap);
-  *argsp_out = argsp;
-  return static_cast<BpfMapMonitor*>(monitor);
+/**
+ * The type, key size and value size of a BPF map.
+ */
+struct BpfMapInfo {
+  uint32_t map_type;
+  uint64_t key_size;
+  uint64_t value_size;
+};
+
+/**
+ * Returns the type and sizes of the BPF map |fd| from its fdinfo, or nullopt
+ * if |fd| is not a BPF map; the syscall fails then.
+ */
+static optional<BpfMapInfo> bpf_map_info(RecordTask* t, int fd) {
+  vector<int64_t> values =
+      t->fdinfo_values(fd, { "map_type:", "key_size:", "value_size:" });
+  if (values[0] < 0 || values[1] < 0 || values[2] < 0) {
+    return nullopt;
+  }
+  return BpfMapInfo{ (uint32_t)values[0], (uint64_t)values[1],
+                     (uint64_t)values[2] };
+}
+
+/**
+ * Returns the number of bytes BPF_MAP_LOOKUP_ELEM with |flags| writes to its
+ * value buffer for |map|. This follows bpf_map_value_size() in
+ * kernel/bpf/syscall.c. FD maps (map-in-map, prog, perf event and cgroup
+ * arrays) always have value_size 4, the size the kernel writes for them.
+ */
+static uint64_t bpf_map_lookup_value_size(const BpfMapInfo& map,
+                                          uint64_t flags) {
+  if (flags & (RR_BPF_F_CPU | RR_BPF_F_ALL_CPUS)) {
+    return map.value_size;
+  }
+  switch (map.map_type) {
+    case RR_BPF_MAP_TYPE_PERCPU_HASH:
+    case RR_BPF_MAP_TYPE_LRU_PERCPU_HASH:
+    case RR_BPF_MAP_TYPE_PERCPU_ARRAY:
+    case RR_BPF_MAP_TYPE_PERCPU_CGROUP_STORAGE:
+      return ((map.value_size + 7) & ~uint64_t(7)) *
+             CPUs::num_possible_cpus();
+    default:
+      return map.value_size;
+  }
 }
 
 template <typename Arch>
@@ -2336,17 +2370,24 @@ static Switchable prepare_bpf(RecordTask* t,
       break;
     }
     case RR_BPF_MAP_LOOKUP_ELEM: {
-      remote_ptr<typename Arch::bpf_attr> argsp;
-      BpfMapMonitor* monitor = bpf_map_monitor<Arch>(t, syscall_state, &argsp);
-      syscall_state.mem_ptr_parameter(REMOTE_PTR_FIELD(argsp, value),
-                                      monitor->value_size());
+      auto argsp =
+          syscall_state.reg_parameter<typename Arch::bpf_attr>(2, IN);
+      auto args = t->read_mem(argsp);
+      if (auto map = bpf_map_info(t, args.map_fd)) {
+        syscall_state.mem_ptr_parameter(
+            REMOTE_PTR_FIELD(argsp, value),
+            bpf_map_lookup_value_size(*map, args.flags));
+      }
       break;
     }
     case RR_BPF_MAP_GET_NEXT_KEY: {
-      remote_ptr<typename Arch::bpf_attr> argsp;
-      BpfMapMonitor* monitor = bpf_map_monitor<Arch>(t, syscall_state, &argsp);
-      syscall_state.mem_ptr_parameter(REMOTE_PTR_FIELD(argsp, next_key),
-                                      monitor->key_size());
+      auto argsp =
+          syscall_state.reg_parameter<typename Arch::bpf_attr>(2, IN);
+      auto args = t->read_mem(argsp);
+      if (auto map = bpf_map_info(t, args.map_fd)) {
+        syscall_state.mem_ptr_parameter(REMOTE_PTR_FIELD(argsp, next_key),
+                                        map->key_size);
+      }
       break;
     }
     case RR_BPF_PROG_QUERY: {
@@ -7814,18 +7855,6 @@ static void rec_process_syscall_arch(RecordTask* t,
 
     case Arch::bpf:
       maybe_created_writable_fd(t);
-      if (!t->regs().syscall_failed()) {
-        switch ((int)t->regs().orig_arg1()) {
-          case RR_BPF_MAP_CREATE: {
-            int fd = t->regs().syscall_result_signed();
-            auto attr = t->read_mem(remote_ptr<typename Arch::bpf_attr>(t->regs().arg2()));
-            t->fd_table()->add_monitor(t, fd, new BpfMapMonitor(attr.key_size, attr.value_size));
-            break;
-          }
-          default:
-            break;
-        }
-      }
       break;
 
     case Arch::clock_nanosleep:
