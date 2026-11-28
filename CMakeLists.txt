@@ -1476,6 +1476,7 @@ set(BASIC_TESTS
   seccomp_cloning
   seccomp_clone_fail
   seccomp_desched
+  arm/seccomp_errno_x7
   seccomp_ip_high_bits
   seccomp_kill_clone
   seccomp_kill_exit
