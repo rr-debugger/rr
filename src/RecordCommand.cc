@@ -109,6 +109,13 @@ RecordCommand RecordCommand::singleton(
     "                             compatibility.\n"
     "  --tsan                     Override heuristics and always enable TSAN\n"
     "                             compatibility.\n"
+    "  --disable-rrcalls          Make the rr-specific syscalls meant for\n"
+    "                             tracees (e.g. rrcall_check_presence and\n"
+    "                             rrcall_detach_teleport) fail with ENOSYS,\n"
+    "                             as they would without rr. Tracees can then\n"
+    "                             neither detect rr through them nor detach\n"
+    "                             from the recording. Incompatible with\n"
+    "                             recording rr itself (--nested).\n"
     "  --check-outside-mmaps      Try to identify files that are mapped outside\n"
     "                             of the trace and could cause diversions.\n");
 
@@ -199,6 +206,9 @@ struct RecordFlags {
 
   /* True if we should not add the preload library to LD_PRELOAD. */
   bool no_preload = false;
+
+  /* True if tracee-facing rrcalls should fail with ENOSYS. */
+  bool disable_rrcalls = false;
 
   /* For testing: if nonzero, SIGKILL the initial task before its first
      execve, the n'th time the recording loop takes it up. See
@@ -295,6 +305,7 @@ static bool parse_record_arg(vector<string>& args, RecordFlags& flags) {
     { 19, "intel-pt", NO_PARAMETER },
     { 20, "check-outside-mmaps", NO_PARAMETER },
     { 21, "no-preload", NO_PARAMETER },
+    { 23, "disable-rrcalls", NO_PARAMETER },
     // For testing only, so not in the help text.
     { 22, "kill-before-initial-exec", HAS_PARAMETER },
     { 'c', "num-cpu-ticks", HAS_PARAMETER },
@@ -525,6 +536,9 @@ static bool parse_record_arg(vector<string>& args, RecordFlags& flags) {
     case 21:
       flags.no_preload = true;
       break;
+    case 23:
+      flags.disable_rrcalls = true;
+      break;
     case 22:
       if (!opt.verify_valid_int(1, INT32_MAX)) {
         return false;
@@ -640,6 +654,7 @@ static void setup_session_from_flags(RecordSession& session,
   session.set_ignore_sig(flags.ignore_sig);
   session.set_continue_through_sig(flags.continue_through_sig);
   session.set_wait_for_all(flags.wait_for_all);
+  session.set_disable_rrcalls(flags.disable_rrcalls);
   if (flags.syscall_buffer_size > 0) {
     session.set_syscall_buffer_size(flags.syscall_buffer_size);
   }

@@ -1716,6 +1716,7 @@ set(TESTS_WITH_PROGRAM
   dconf_mock
   detach_terminal
   dev_tty
+  disable_rrcalls
   x86/diversion_rdtsc
   diversion_sigtrap
   diversion_syscall

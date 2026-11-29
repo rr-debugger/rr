@@ -101,6 +101,8 @@ public:
   bool use_audit() const { return use_audit_; }
   bool unmap_vdso() { return unmap_vdso_; }
   bool check_outside_mmaps() { return check_outside_mmaps_; }
+  void set_disable_rrcalls(bool disable) { disable_rrcalls_ = disable; }
+  bool disable_rrcalls() const { return disable_rrcalls_; }
   uint64_t rr_signal_mask() const;
 
   enum RecordStatus {
@@ -319,6 +321,7 @@ private:
   bool use_audit_;
   bool unmap_vdso_;
   bool check_outside_mmaps_;
+  bool disable_rrcalls_ = false;
 };
 
 } // namespace rr
