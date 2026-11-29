@@ -1126,6 +1126,7 @@ set(BASIC_TESTS
   fork_many
   fsmount
   fstatat
+  ftruncate_shared_mapping
   futex_exit_race
   futex_exit_race_sigsegv
   futex_invalid_op

@@ -1384,6 +1384,25 @@ static void rep_process_syscall_arch(ReplayTask* t, ReplayTraceStep* step,
       maybe_noop_restore_syscallbuf_scratch(t);
       return;
 
+    case Arch::ftruncate:
+    case Arch::ftruncate64: {
+      // The kernel didn't run this ftruncate, so if the file is mapped
+      // MAP_SHARED, make its EmuFile match what the tracee saw during
+      // recording (e.g. data discarded by shrinking the file).
+      int fd = (int)trace_regs.arg1_signed();
+      uint64_t length = trace_regs.arg2();
+      if (sys == Arch::ftruncate64) {
+        // 32-bit x86 passes the 64-bit length in two registers.
+        length = (uint32_t)trace_regs.arg2() |
+                 ((uint64_t)(uint32_t)trace_regs.arg3() << 32);
+      }
+      FileMonitor* monitor = t->fd_table()->get_monitor(fd);
+      if (monitor && monitor->type() == FileMonitor::Mmapped) {
+        static_cast<MmappedFileMonitor*>(monitor)->did_ftruncate(t, length);
+      }
+      return;
+    }
+
     case Arch::process_vm_writev: {
       // Recorded data records may be for another process.
       ReplayTask* dest = t->session().find_task(t->regs().arg1());
