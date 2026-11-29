@@ -34,6 +34,11 @@ public:
   virtual void did_write(Task* t, const std::vector<Range>& ranges,
                          LazyOffset& offset) override;
 
+  /**
+   * During replay, apply an ftruncate() of the file to its EmuFile.
+   */
+  void did_ftruncate(Task* t, uint64_t size);
+
 private:
   // Whether this monitor is still actively monitoring
   bool dead_;

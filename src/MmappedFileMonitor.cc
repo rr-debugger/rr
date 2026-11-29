@@ -4,6 +4,7 @@
 
 #include "RecordSession.h"
 #include "RecordTask.h"
+#include "ReplaySession.h"
 #include "ReplayTask.h"
 #include "log.h"
 
@@ -106,6 +107,17 @@ void MmappedFileMonitor::did_write(Task* t, const std::vector<Range>& ranges,
         handle_mapping(v, v->mapping_of(addr));
       }
     }
+  }
+}
+
+void MmappedFileMonitor::did_ftruncate(Task* t, uint64_t size) {
+  if (!t->session().is_replaying()) {
+    return;
+  }
+  EmuFile::shr_ptr emu_file =
+      t->session().as_replay()->emufs().find(device_, inode_);
+  if (emu_file) {
+    emu_file->truncate(size);
   }
 }
 

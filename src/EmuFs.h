@@ -105,6 +105,12 @@ public:
 
   void ensure_size(uint64_t size);
 
+  /**
+   * Set the file's size to |size|, as ftruncate() does, discarding any data
+   * beyond it.
+   */
+  void truncate(uint64_t size);
+
 private:
   friend class EmuFs;
 
