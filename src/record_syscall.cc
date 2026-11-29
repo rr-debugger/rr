@@ -4223,6 +4223,20 @@ static Switchable maybe_emulate_proc_mem_write(RecordTask* t,
   return PREVENT_SWITCH;
 }
 
+// The rrcalls a tracee may issue itself, not rr's preload/audit libraries.
+static bool is_tracee_facing_rrcall(int syscallno) {
+  switch (syscallno) {
+    case SYS_rrcall_check_presence:
+    case SYS_rrcall_detach_teleport:
+    case SYS_rrcall_arm_time_slice:
+    case SYS_rrcall_freeze_tid:
+    case SYS_rrcall_arm_kill:
+      return true;
+    default:
+      return false;
+  }
+}
+
 template <typename Arch>
 static Switchable rec_prepare_syscall_arch(RecordTask* t,
                                            TaskSyscallState& syscall_state,
@@ -4257,9 +4271,11 @@ static Switchable rec_prepare_syscall_arch(RecordTask* t,
     return ALLOW_SWITCH;
   }
 
-  if (syscallno < 0) {
-    // Invalid syscall. Don't let it accidentally match a
-    // syscall number below that's for an undefined syscall.
+  if (syscallno < 0 ||
+      (t->session().disable_rrcalls() && is_tracee_facing_rrcall(syscallno))) {
+    // Invalid syscall, or an rrcall disabled by --disable-rrcalls. Don't let
+    // an invalid syscall accidentally match a syscall number below that's for
+    // an undefined syscall.
     if (!Arch::is_x86ish()) {
       // On architectures where arg1 is shared with the return value, the kernel
       // may not set -ENOSYS for us. There, it instead copies the arg1 to the return
