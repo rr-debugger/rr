@@ -235,6 +235,7 @@ public:
   void emit_pushf(opnd_size_t operand_size);
   void emit_xgetbv();
   void emit_rdrand(app_pc pc);
+  void emit_load_linear_address(opnd_t operand, Reg64 dest, Reg64 tmp);
   void emit_xsave_wrapper();
   /* Trashes all of R8-R11 */
   void emit_repeating_string_instruction();
