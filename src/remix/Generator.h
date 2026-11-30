@@ -228,6 +228,8 @@ public:
                                 const RcpRsqrtEmulationTable* table, AsmStub stub);
   void emit_corrected_lzcnt();
   void emit_corrected_tzcnt();
+  void emit_emulated_extrq_insertq(app_pc pc);
+  void emit_emulated_movntss_movntsd();
   /* Trashes R11 */
   void emit_popf();
   /* Trashes R11 */

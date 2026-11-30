@@ -50,9 +50,13 @@ struct RemixTestOptions {
   bool force_emulate_amd : 1;
   bool force_emulate_no_lzcnt_tzcnt : 1;
   bool force_emulate_xsave_region_layout_difference : 1;
+  // Emulate SSE4a instructions even if this CPU has SSE4a or the trace's
+  // CPUID records don't report it.
+  bool force_emulate_sse4a : 1;
 };
 
-const RemixTestOptions DEFAULT_TEST_OPTIONS = RemixTestOptions { false, false, false };
+const RemixTestOptions DEFAULT_TEST_OPTIONS =
+    RemixTestOptions { false, false, false, false };
 
 /**
  * A RemixModule represents a remix tool loaded into the address space of

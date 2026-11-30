@@ -252,6 +252,7 @@ const int XSAVEC_FEATURE_FLAG = 1 << 1;
 const int PKU_FEATURE_FLAG = 1 << 3;
 const int BMI1_FEATURE_FLAG = 1 << 3;
 const int ABM_FEATURE_FLAG = 1 << 5;
+const int SSE4A_FEATURE_FLAG = 1 << 6;
 
 /** issue a single request to CPUID. Fits 'intel features', for instance
  *  note that even if only "eax" and "edx" are of interest, other registers
@@ -305,6 +306,11 @@ bool is_cpu_abm_enabled(const std::vector<CPUIDRecord>& all_cpuid_records);
  * Check if TZCNT/etc is available.
  */
 bool is_cpu_bmi1_enabled(const std::vector<CPUIDRecord>& all_cpuid_records);
+
+/**
+ * Check if AMD's SSE4a (EXTRQ, INSERTQ, MOVNTSS, MOVNTSD) is available.
+ */
+bool is_cpu_sse4a_enabled(const std::vector<CPUIDRecord>& all_cpuid_records);
 
 /**
  * Returns true if CPUID faulting is supported by the kernel and hardware and

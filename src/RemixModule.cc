@@ -225,6 +225,11 @@ static bool cpu_has_tzcnt() {
   return result;
 }
 
+static bool cpu_has_sse4a() {
+  static bool result = is_cpu_sse4a_enabled(all_cpuid_records());
+  return result;
+}
+
 RemixModule::RemixModule(ReplayTask* t,
                          const string& path, shared_ptr<RemixToolHost> host,
                          intptr_t cookie, RemixTestOptions test_options)
@@ -336,6 +341,13 @@ RemixModule::RemixModule(ReplayTask* t,
     }
     if (t->session().remix_needs_xsave_emulation() || test_options.force_emulate_xsave_region_layout_difference) {
       flags |= REMIX_INIT_CORRECT_XSAVE_REGION_LAYOUT;
+    }
+    // A recording without SSE4a can't have executed SSE4a instructions, so
+    // only a trace with SSE4a replayed on a CPU without it needs emulation.
+    if (test_options.force_emulate_sse4a ||
+        (!cpu_has_sse4a() &&
+         is_cpu_sse4a_enabled(t->session().trace_reader().cpuid_records()))) {
+      flags |= REMIX_INIT_EMULATE_SSE4A;
     }
 
     init_cookie = call(t, init_fn, &remix_uid, free_start(), free_end(), cookie,

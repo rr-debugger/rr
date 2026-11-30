@@ -39,6 +39,8 @@ uint8_t saved_mm_regs[16 * 16] __attribute__((aligned(64)));
 
 uint8_t rcp_rsqrt_input_operand[16] __attribute__((aligned(16)));
 
+uint64_t sse4a_operands[4] __attribute__((aligned(16)));
+
 struct user_regs_struct remix_registers;
 uint64_t remix_rcb;
 app_pc pending_fip;
@@ -80,6 +82,7 @@ bool correct_rcp_rsqrt;
 bool correct_lzcnt;
 bool correct_tzcnt;
 bool correct_xsave_region_layout;
+bool emulate_sse4a;
 bool breakpoint_flag;
 bool sync_signal_flag;
 
@@ -157,6 +160,10 @@ void engine_init(void* nz_start, size_t nz_size, uint32_t flags,
   ::correct_xsave_region_layout = (flags & REMIX_INIT_CORRECT_XSAVE_REGION_LAYOUT) != 0;
   if (::correct_xsave_region_layout) {
     remix_log(REMIX_LOG, "XSAVE region layout correction enabled");
+  }
+  ::emulate_sse4a = (flags & REMIX_INIT_EMULATE_SSE4A) != 0;
+  if (::emulate_sse4a) {
+    remix_log(REMIX_LOG, "SSE4a emulation enabled");
   }
   ::tracee_xcr0 = tracee_xcr0;
   Translation::init();
@@ -334,6 +341,35 @@ void handle_xsave(int opcode, void* tracee_xsave_region) {
     default:
       remix_abort("Unexpected opcode %d", opcode);
   }
+}
+
+// The bits of an SSE4a bit field of the length in |control| bits 5:0, where a
+// length of 0 means 64.
+static uint64_t sse4a_field_mask(uint64_t control) {
+  uint32_t length = control & 63;
+  return length ? (uint64_t(1) << length) - 1 : ~uint64_t(0);
+}
+
+void emulate_extrq_insertq(int opcode) {
+  uint64_t* dst = sse4a_operands;
+  uint64_t* src = sse4a_operands + 2;
+  if (opcode == OP_extrq) {
+    // The field's length is in src bits 5:0 and its index in bits 13:8. A
+    // field extending past bit 63 ends there.
+    uint64_t control = src[0];
+    dst[0] = (dst[0] >> ((control >> 8) & 63)) & sse4a_field_mask(control);
+  } else {
+    remix_assert(opcode == OP_insertq);
+    // The field's length is in src bits 69:64 and its index in bits 77:72.
+    // The field's bits past bit 63 are dropped.
+    uint64_t control = src[1];
+    uint64_t mask = sse4a_field_mask(control);
+    uint32_t index = (control >> 8) & 63;
+    dst[0] = (dst[0] & ~(mask << index)) | ((src[0] & mask) << index);
+  }
+  // The APM leaves the upper half of the destination undefined. AMD CPUs
+  // clear it.
+  dst[1] = 0;
 }
 
 void patch_refill_indirect_jump_cache() {

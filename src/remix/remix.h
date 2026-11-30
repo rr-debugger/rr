@@ -165,6 +165,9 @@ enum {
   // Correct XSAVE region layout between the host and the trace.
   // NB: Only handles different offsets.
   REMIX_INIT_CORRECT_XSAVE_REGION_LAYOUT = 0x10,
+  // Emulate AMD's SSE4a instructions (EXTRQ, INSERTQ, MOVNTSS, MOVNTSD)
+  // because the trace was recorded on a CPU with SSE4a and this CPU lacks it.
+  REMIX_INIT_EMULATE_SSE4A = 0x20,
 };
 
 /**

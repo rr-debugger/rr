@@ -157,6 +157,8 @@ extern "C" AsmStub correct_single_vex_rcp_rsqrt_stub;
 extern "C" AsmStub correct_packed_vex_rcp_rsqrt_stub;
 extern "C" AsmStub correct_packed_ymm_rcp_rsqrt_stub;
 
+extern "C" AsmStub emulate_extrq_insertq_stub;
+
 const RcpRsqrtEmulationTable* zen_rcp();
 const RcpRsqrtEmulationTable* zen_rsqrt();
 
@@ -655,6 +657,83 @@ void Generator::emit_rdrand(app_pc pc) {
   }
   release_scratch_registers(Generator::dr_regs_to_scratch_mask(
         DR_REG_R9, DR_REG_R10));
+}
+
+// AMD's SSE4a instructions raise #UD on CPUs that don't have SSE4a (no Intel
+// CPU does), so when the trace was recorded on a CPU with SSE4a, a CPU without
+// it must emulate them.
+void Generator::emit_emulated_extrq_insertq(app_pc pc) {
+  instr_t& instruction = current_instruction();
+  if (!emulate_sse4a) {
+    emit_.instruction(instruction);
+    return;
+  }
+
+  // The immediate forms (EXTRQ xmm1, imm8, imm8 and
+  // INSERTQ xmm1, xmm2, imm8, imm8) have the field's length and index as
+  // their last two source operands. The register forms take them from
+  // the source register.
+  int opcode = instr_get_opcode(&instruction);
+  int num_srcs = instr_num_srcs(&instruction);
+  bool has_immediates = num_srcs > 1;
+  if (opcode == OP_extrq && has_immediates) {
+    // 66 0F 78 /0 ib ib: DynamoRio decodes a ModRM.reg other than 0 as EXTRQ
+    // too, but every CPU raises #UD for it, so no recording can have executed
+    // it (replay stops at the recorded SIGILL). Its operand is a register, so
+    // the ModRM byte is right before the immediates.
+    int length = instr_length(GLOBAL_DCONTEXT, &instruction);
+    if ((pc[length - 3] >> 3) & 7) {
+      instruction_unsupported_for_replay(pc, opcode);
+    }
+  }
+
+  // The helper trashes all the scratch registers.
+  take_scratch_registers(ALL_SCRATCH_REGS);
+  Reg128 dst_reg =
+      Reg128::from_dr(OPND_GET_REG(instr_get_dst(&instruction, 0)));
+  emit_.mov(dst_reg, Assembler::IPRel128(&sse4a_operands[0]));
+  if (opcode == OP_insertq || !has_immediates) {
+    Reg128 src_reg =
+        Reg128::from_dr(OPND_GET_REG(instr_get_src(&instruction, 0)));
+    emit_.mov(src_reg, Assembler::IPRel128(&sse4a_operands[2]));
+  }
+  if (has_immediates) {
+    // Put the length and index where the register form would have them.
+    int32_t length =
+        opnd_get_immed_int(instr_get_src(&instruction, num_srcs - 2)) & 0xff;
+    int32_t index =
+        opnd_get_immed_int(instr_get_src(&instruction, num_srcs - 1)) & 0xff;
+    emit_.mov(length | (index << 8),
+              IPRel32(&sse4a_operands[opcode == OP_extrq ? 2 : 3]));
+  }
+  emit_.mov(uint32_t(opcode), R8D());
+  Assembler::ForwardIPRel<int32_t> label;
+  emit_.lea(label, R11());
+  emit_.jmp_long(emulate_extrq_insertq_stub);
+  emit_.label(label);
+  // Like the instruction itself, this legacy SSE load leaves bits 255:128 of
+  // the destination YMM register unchanged.
+  emit_.mov(Assembler::IPRel128(&sse4a_operands[0]), dst_reg);
+  release_scratch_registers(ALL_SCRATCH_REGS);
+}
+
+void Generator::emit_emulated_movntss_movntsd() {
+  instr_t& instruction = current_instruction();
+  if (!emulate_sse4a) {
+    emit_.instruction(instruction);
+    return;
+  }
+
+  // The non-temporal hint isn't observable. MOVSS/MOVSD store the same bytes
+  // with the same operands and fault the same way.
+  init_tmp_instruction();
+  instr_set_opcode(&tmp_instruction,
+                   instr_get_opcode(&instruction) == OP_movntss ? OP_movss
+                                                                : OP_movsd);
+  instr_set_num_opnds(GLOBAL_DCONTEXT, &tmp_instruction, 1, 1);
+  instr_set_src(&tmp_instruction, 0, instr_get_src(&instruction, 0));
+  instr_set_dst(&tmp_instruction, 0, instr_get_dst(&instruction, 0));
+  emit_.instruction(tmp_instruction);
 }
 
 void Generator::emit_load_linear_address(opnd_t operand, Reg64 dest,
@@ -1972,6 +2051,16 @@ void Generator::output_instruction(AnalysisBase& analysis,
       break;
     case OP_tzcnt:
       emit_corrected_tzcnt();
+      break;
+
+    // Emulate SSE4a on CPUs that don't have it.
+    case OP_extrq:
+    case OP_insertq:
+      emit_emulated_extrq_insertq(analysis.pc);
+      break;
+    case OP_movntss:
+    case OP_movntsd:
+      emit_emulated_movntss_movntsd();
       break;
 
     case OP_xgetbv:
