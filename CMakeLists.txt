@@ -1116,6 +1116,7 @@ set(BASIC_TESTS
   brk
   brk2
   arm/brk_nonzero
+  call_nonexec_page
   capget
   chew_cpu
   x86/chew_cpu_cpuid
