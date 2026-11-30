@@ -1630,6 +1630,7 @@ set(BASIC_TESTS
   vmsplice
   vsyscall
   vsyscall_timeslice
+  x86/x87_save_segment
   x86/x87env
   wait
   wait_sigstop

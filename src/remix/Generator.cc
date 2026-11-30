@@ -609,6 +609,36 @@ void Generator::emit_rdrand(app_pc pc) {
         DR_REG_R9, DR_REG_R10));
 }
 
+void Generator::emit_load_linear_address(opnd_t operand, Reg64 dest,
+                                         Reg64 tmp) {
+  // LEA computes the effective address, truncated to 32 bits if the operand
+  // has a 32-bit address size, but ignores the segment override.
+  init_tmp_instruction();
+  instr_set_opcode(&tmp_instruction, OP_lea);
+  instr_set_num_opnds(GLOBAL_DCONTEXT, &tmp_instruction, 1, 1);
+  opnd_set_size(&operand, OPSZ_lea);
+  instr_set_src(&tmp_instruction, 0, operand);
+  instr_set_dst(&tmp_instruction, 0, opnd_create_reg(dest.id()));
+  emit_.instruction(tmp_instruction);
+
+  void* seg_base;
+  switch (opnd_get_segment(operand)) {
+    case DR_SEG_FS:
+      seg_base = &remix_registers.fs_base;
+      break;
+    case DR_SEG_GS:
+      seg_base = &remix_registers.gs_base;
+      break;
+    default:
+      // The other segment bases are zero in 64-bit mode.
+      return;
+  }
+  // The full 64-bit base is added to the (possibly truncated) effective
+  // address.
+  emit_.mov(IPRel64(seg_base), tmp);
+  emit_.lea(RegMem64(dest), tmp, dest);
+}
+
 void Generator::emit_xsave_wrapper() {
   emit_spill_scratch_registers();
   set_scratch_regs_match_application(0);
@@ -635,13 +665,7 @@ void Generator::emit_xsave_wrapper() {
   default:
     remix_abort("Unexpected opcode %d", opcode);
   }
-  init_tmp_instruction();
-  instr_set_opcode(&tmp_instruction, OP_lea);
-  instr_set_num_opnds(GLOBAL_DCONTEXT, &tmp_instruction, 1, 1);
-  opnd_set_size(&mem_opnd, OPSZ_lea);
-  instr_set_src(&tmp_instruction, 0, mem_opnd);
-  instr_set_dst(&tmp_instruction, 0, opnd_create_reg(DR_REG_R8));
-  emit_.instruction(tmp_instruction);
+  emit_load_linear_address(mem_opnd, R8(), R9());
 
   emit_.mov(opcode, R9());
 
@@ -1339,9 +1363,10 @@ void Generator::fixup_rip_relative_operands(const AnalysisBase& analysis) {
     opnd_t operand = instr_get_src(&instruction, i);
     if (OPND_IS_REL_ADDR(operand)) {
       instr_set_src(&instruction, i,
-                    opnd_create_base_disp(rip_reg.id(), DR_REG_NULL, 0,
-                                          (int32_t)offset,
-                                          opnd_get_size(operand)));
+                    opnd_create_far_base_disp(opnd_get_segment(operand),
+                                              rip_reg.id(), DR_REG_NULL, 0,
+                                              (int32_t)offset,
+                                              opnd_get_size(operand)));
     }
   }
   int num_dsts = instr_num_dsts(&instruction);
@@ -1349,9 +1374,10 @@ void Generator::fixup_rip_relative_operands(const AnalysisBase& analysis) {
     opnd_t operand = instr_get_dst(&instruction, i);
     if (OPND_IS_REL_ADDR(operand)) {
       instr_set_dst(&instruction, i,
-                    opnd_create_base_disp(rip_reg.id(), DR_REG_NULL, 0,
-                                          (int32_t)offset,
-                                          opnd_get_size(operand)));
+                    opnd_create_far_base_disp(opnd_get_segment(operand),
+                                              rip_reg.id(), DR_REG_NULL, 0,
+                                              (int32_t)offset,
+                                              opnd_get_size(operand)));
     }
   }
 }
