@@ -566,6 +566,14 @@ void invalidate_code(app_pc start, app_pc end) {
   invalidate_translations(start, end);
 }
 
+static void notify_prot(app_pc start, app_pc end, int prot) {
+  if (!(prot & PROT_EXEC)) {
+    invalidate_code(start, end);
+  }
+  InvalidateTranslatedCodeParam param = { false };
+  Translation::notify_prot(start, end, prot, &param);
+}
+
 void invalidate_and_save_code(app_pc start, app_pc end) {
   remix_assert(!Translation::translation_mode());
   InvalidateTranslatedCodeParam param = { true };
@@ -701,8 +709,7 @@ static void notify_modified_ranges_for_event(ModifiedRangeAndProt* ranges,
       invalidate_code(start, end);
     }
     if (prot >= 0) {
-      InvalidateTranslatedCodeParam param = { false };
-      Translation::notify_prot(start, end, prot, &param);
+      notify_prot(start, end, prot);
     }
     tool_hooks->notify_modified_range(ranges[i]);
   }
@@ -863,8 +870,7 @@ uintptr_t monitored_syscall(uint8_t is_32bit) {
       app_pc end =
           ceil_page_size((app_pc)(remix_registers.rdi + remix_registers.rsi));
       int prot = remix_registers.rdx & (PROT_READ | PROT_WRITE | PROT_EXEC);
-      InvalidateTranslatedCodeParam param = { false };
-      Translation::notify_prot(start, end, prot, &param);
+      notify_prot(start, end, prot);
       break;
     }
 
