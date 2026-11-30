@@ -1569,6 +1569,7 @@ set(BASIC_TESTS
   stdout_cloexec
   stdout_dup
   stdout_redirect
+  x86/string_instructions_async_signals_lods_std
   x86/string_instructions_zero_iterations
   switch_read
   symlink

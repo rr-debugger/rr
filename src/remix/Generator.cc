@@ -814,6 +814,10 @@ void Generator::emit_repeating_string_instruction() {
   // The CPU only changes the flags on the last iteration of the string
   // instruction. So the flags have been updated, but this isn't supposed to be
   // the last iteration of the string instruction, so we need to undo that.
+  // emit_restore_flags() also reloads RAX from R11, which still holds RAX's
+  // value from before the instruction. LODS changes RAX, so save the current
+  // value there first.
+  emit_.mov(RAX(), R11());
   emit_.mov(R9(), RAX());
   emit_restore_flags();
 

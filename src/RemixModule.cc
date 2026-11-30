@@ -678,6 +678,13 @@ intptr_t RemixModule::call_helper(ReplayTask* t, remote_code_ptr ip,
       t->write_bytes_helper(sp, stack_data.size(), stack_data.data());
       r.set_sp(sp);
       r.set_ip(ip);
+      // Remix code expects DF to be clear on entry, as the x86-64 ABI
+      // requires; its memcpy and memset run backwards otherwise. The
+      // application may have DF set, e.g. when it was interrupted inside
+      // "std; rep movsb". This doesn't change the application's state:
+      // remix_execute takes the application registers from remix_registers,
+      // and we restore saved_regs afterwards.
+      r.set_flags(r.flags() & ~X86_DF_FLAG);
       break;
     }
     default:
