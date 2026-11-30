@@ -653,6 +653,25 @@ fun: \
         END_FUNCTION(handle_xsave_stub)
 
 
+        /* On entry, return address is in %r11 and %r8 contains the opcode of
+         * the EXTRQ or INSERTQ whose operands are in sse4a_operands.
+         * On exit, %r8-%r10 are trashed.
+         */
+        BEGIN_FUNCTION(emulate_extrq_insertq_stub)
+        mov %rsp,%r10
+        mov saved_rsp(%rip),%rsp
+        call prepare_enter_cpp_fast
+        /* Push 8 bytes aligns stack */
+        push %r11
+        mov %r8,%rdi
+        call emulate_extrq_insertq
+        pop %r11
+        call prepare_exit_cpp_fast
+        mov %r10,%rsp
+        jmp *%r11
+        END_FUNCTION(emulate_extrq_insertq_stub)
+
+
         /* On entry, %xmm0 is the value to correct, %r8 is the emulation table to use,
            %r10 is the return address.
            saved_mm_regs+32 has the input value.

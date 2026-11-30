@@ -1846,6 +1846,7 @@ set(TESTS_WITH_PROGRAM
   sigprocmask_rr_sigs_nondefault
   simple
   x86/singlestep_pushf
+  x86/sse4a_emulation
   stack_growth
   step_into_lib
   step_thread
@@ -2165,6 +2166,25 @@ if(BUILD_TESTS)
   target_link_libraries(constructor test_lib)
   target_link_libraries(step_into_lib test_lib)
 
+  if(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "x86_64")
+    # x86/sse4a_emulation's code. libsse4a_emulation_code_sse4a.so has SSE4a
+    # instructions, which the .run file records on CPUs with SSE4a and
+    # otherwise puts into the trace in place of libsse4a_emulation_code.so.
+    # Their SONAMEs match, so either can be loaded and they have the same
+    # layout.
+    add_library(sse4a_emulation_code SHARED
+                src/test/x86/sse4a_emulation_code.S)
+    add_library(sse4a_emulation_code_sse4a SHARED
+                src/test/x86/sse4a_emulation_code_sse4a.S)
+    set_target_properties(sse4a_emulation_code sse4a_emulation_code_sse4a
+                          PROPERTIES LINKER_LANGUAGE C)
+    set_target_properties(sse4a_emulation_code_sse4a PROPERTIES
+                          NO_SONAME ON
+                          LINK_FLAGS "-Wl,-soname,libsse4a_emulation_code.so")
+    target_link_libraries(sse4a_emulation sse4a_emulation_code)
+    add_dependencies(sse4a_emulation sse4a_emulation_code_sse4a)
+  endif()
+
   # cpuid test needs to link with cpuid_loop.S
   if (x86ish)
     add_executable(cpuid src/test/x86/cpuid.c src/test/x86/cpuid_loop.S)
@@ -2206,6 +2226,10 @@ if(BUILD_TESTS)
   if(INSTALL_TESTSUITE)
     install(TARGETS test_lib
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/rr)
+    if(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "x86_64")
+      install(TARGETS sse4a_emulation_code sse4a_emulation_code_sse4a
+              LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/rr)
+    endif()
     install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/bin/test-monitor
             DESTINATION ${CMAKE_INSTALL_LIBDIR}/rr/testsuite/obj/bin)
     install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/bin/exit_fast
