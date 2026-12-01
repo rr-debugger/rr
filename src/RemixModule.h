@@ -225,6 +225,10 @@ public:
     }
     notify_memory_change(t, range, 0, MEM_UNMAP, 0);
   }
+  void notify_replaced(ReplayTask* t, const MemoryRange& range, int prot) {
+    notify_unmapped(t, range);
+    notify_mapped(t, range, prot);
+  }
 
   void notify_will_exec(ReplayTask* t);
   void notify_will_exit(ReplayTask* t, bool early = false);
