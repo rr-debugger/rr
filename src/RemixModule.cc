@@ -1061,7 +1061,7 @@ void RemixModule::notify_written(ReplayTask* t, const MemoryRange& range) {
 
 void RemixModule::notify_will_exec(ReplayTask* t) {
   flush_modified_ranges(t);
-  remote_code_ptr exec_fn = find_code_symbol("remix_exec");
+  remote_code_ptr exec_fn = find_code_symbol("remix_will_exec");
   if (exec_fn) {
     call(t, exec_fn, t->trace_reader().time());
   }

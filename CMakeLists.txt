@@ -2034,6 +2034,7 @@ set(TESTS_WITHOUT_PROGRAM
 if(remix)
   set(TESTS_WITH_PROGRAM ${TESTS_WITH_PROGRAM}
     remix/chaos_fragmentation
+    remix/statistics_tool_exec
   )
   set(TESTS_WITHOUT_PROGRAM ${TESTS_WITHOUT_PROGRAM}
     remix/async_kill_with_syscallbuf_remix
