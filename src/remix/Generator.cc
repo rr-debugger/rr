@@ -334,11 +334,6 @@ void Generator::emit_corrected_rcp_rsqrt(GeneratedFragment* generated,
     return;
   }
 
-  emit_spill_scratch_registers();
-  set_scratch_regs_match_application(0);
-  scratch_regs_hold_rip = 0;
-  emit_.lea(Assembler::IPRelConst(table), R8());
-
   opnd_t dst_operand = instr_get_dst(&instruction, 0);
   remix_assert(OPND_IS_REG(dst_operand));
   reg_id_t dst_reg = OPND_GET_REG(dst_operand);
@@ -403,6 +398,16 @@ void Generator::emit_corrected_rcp_rsqrt(GeneratedFragment* generated,
   }
   instr_set_dst(&tmp_instruction, 0, tmp_reg_operand);
   emit_.instruction(tmp_instruction);
+
+  // The stub takes the table in R8 and clobbers R9-R11. Only now that the
+  // source operand has been read can we take them: a memory source operand
+  // can use any of them, holding the application's value or, for a
+  // RIP-relative operand, the fragment's start address (see
+  // fixup_rip_relative_operands).
+  emit_spill_scratch_registers();
+  set_scratch_regs_match_application(0);
+  scratch_regs_hold_rip = 0;
+  emit_.lea(Assembler::IPRelConst(table), R8());
 
   // Fix up the result(s)
   Assembler::ForwardIPRel<int32_t> label;

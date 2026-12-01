@@ -1803,6 +1803,7 @@ set(TESTS_WITH_PROGRAM
   prctl_tsc
   priority
   ptrace_remote_unmap
+  x86/rcp_rsqrt_memory_operands
   x86/rdtsc_loop
   x86/rdtsc_loop2
   x86/rdtsc_interfering
