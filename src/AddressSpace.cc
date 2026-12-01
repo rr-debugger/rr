@@ -1838,7 +1838,12 @@ void AddressSpace::ensure_replay_matches_single_recorded_mapping(Task* t, Memory
         remote.infallible_mmap_syscall_if_alive(mapping.map.start(), buffer.size(),
             mapping.map.prot(), mapping.map.flags() | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
       }
-      t->write_bytes_helper(mapping.map.start(), buffer.size(), buffer.data());
+      if (remix_module_) {
+        remix_module_->notify_replaced(static_cast<ReplayTask*>(t),
+                                       mapping.map, mapping.map.prot());
+      }
+      t->write_bytes_helper(mapping.map.start(), buffer.size(), buffer.data(),
+                            nullptr, Task::IS_INITIAL_DATA_FOR_MAPPING);
 
       // We replace the entire mapping even if part of it falls outside the desired range.
       // That's OK, this replacement preserves behaviour, it's simpler, even if a bit
