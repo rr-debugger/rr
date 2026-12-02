@@ -5348,15 +5348,16 @@ static Switchable rec_prepare_syscall_arch(RecordTask* t,
           }
           break;
 
-        case PR_SET_PTRACER: {
-          // Prevent any PR_SET_PTRACER call, but pretend it succeeded, since
-          // we don't want any interference with our ptracing.
-          Registers r = regs;
-          r.set_arg1(intptr_t(-1));
-          t->set_regs(r);
-          syscall_state.emulate_result(0);
+        case PR_SET_PTRACER:
+          // Let the kernel see PR_SET_PTRACER. It only affects Yama's checks
+          // for new ptrace attachments and ptrace-mode access such as
+          // process_vm_readv(); our existing ptrace attachment is unaffected.
+          // Without this, a tracee that grants access to another tracee
+          // (e.g. a crash reporter) gets EPERM from process_vm_readv() when
+          // Yama ptrace_scope=1, and falls back to slow PTRACE_PEEKDATA
+          // loops. If the kernel rejects the call (e.g. Yama is not
+          // enabled), we pretend it succeeded; see rec_process_syscall.
           break;
-        }
 
         case PR_SET_MM: {
           switch ((unsigned long)regs.arg2()) {
@@ -7992,6 +7993,16 @@ static void rec_process_syscall_arch(RecordTask* t,
                 .as_record()
                 ->seccomp_filter_rewriter()
                 .install_patched_seccomp_filter(t);
+          }
+          break;
+        case PR_SET_PTRACER:
+          // rr used to always fake success for PR_SET_PTRACER. Keep doing
+          // that when the kernel rejects it (e.g. no Yama LSM), so tracees
+          // that check the result behave as before.
+          if (t->regs().syscall_failed()) {
+            r = t->regs();
+            r.set_syscall_result(0);
+            t->set_regs(r);
           }
           break;
       }
