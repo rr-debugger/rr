@@ -5363,15 +5363,11 @@ static Switchable rec_prepare_syscall_arch(RecordTask* t,
           }
           break;
 
-        case PR_SET_PTRACER: {
-          // Prevent any PR_SET_PTRACER call, but pretend it succeeded, since
-          // we don't want any interference with our ptracing.
-          Registers r = regs;
-          r.set_arg1(intptr_t(-1));
-          t->set_regs(r);
-          syscall_state.emulate_result(0);
+        case PR_SET_PTRACER:
+          // Let the kernel see PR_SET_PTRACER. It only affects Yama's checks
+          // for new ptrace attachments and ptrace-mode access such as
+          // process_vm_readv(); our existing ptrace attachment is unaffected.
           break;
-        }
 
         case PR_SET_MM: {
           switch ((unsigned long)regs.arg2()) {
