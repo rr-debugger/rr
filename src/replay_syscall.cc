@@ -1389,7 +1389,7 @@ static void rep_process_syscall_arch(ReplayTask* t, ReplayTraceStep* step,
       // The kernel didn't run this ftruncate, so if the file is mapped
       // MAP_SHARED, make its EmuFile match what the tracee saw during
       // recording (e.g. data discarded by shrinking the file).
-      int fd = (int)trace_regs.arg1_signed();
+      int fd = (int)trace_regs.orig_arg1_signed();
       uint64_t length = trace_regs.arg2();
       if (sys == Arch::ftruncate64) {
         // 32-bit x86 passes the 64-bit length in two registers.
