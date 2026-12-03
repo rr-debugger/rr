@@ -533,6 +533,7 @@ static LDOUBLE mypow10(int);
 
 extern int errno;
 
+__attribute__((target("sse")))
 int
 rpl_vsnprintf(char *str, size_t size, const char *format, va_list args)
 {
@@ -1054,6 +1055,7 @@ fmtint(char *str, size_t *len, size_t size, INTMAX_T value, int base, int width,
 	}
 }
 
+__attribute__((target("sse")))
 static void
 fmtflt(char *str, size_t *len, size_t size, LDOUBLE fvalue, int width,
        int precision, int flags, int *overflow)
@@ -1382,6 +1384,7 @@ getnumsep(int digits)
 	return separators;
 }
 
+__attribute__((target("sse")))
 static int
 getexponent(LDOUBLE value)
 {
@@ -1418,6 +1421,7 @@ convert(UINTMAX_T value, char *buf, size_t size, int base, int caps)
 	return (int)pos;
 }
 
+__attribute__((target("sse")))
 static UINTMAX_T
 cast(LDOUBLE value)
 {
@@ -1442,6 +1446,7 @@ cast(LDOUBLE value)
 	return (result <= value) ? result : result - 1;
 }
 
+__attribute__((target("sse")))
 static UINTMAX_T
 myround(LDOUBLE value)
 {
@@ -1450,6 +1455,7 @@ myround(LDOUBLE value)
 	return ((value -= intpart) < 0.5) ? intpart : intpart + 1;
 }
 
+__attribute__((target("sse")))
 static LDOUBLE
 mypow10(int exponent)
 {

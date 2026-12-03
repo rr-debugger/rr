@@ -238,7 +238,7 @@ static void init_log_globals() {
   apply_log_spec_from_env();
 }
 
-static LogLevel get_log_level(const string& name) {
+LogLevel get_log_level(const string& name) {
   init_log_globals();
 
   auto it = level_map->find(simple_to_lower(name));

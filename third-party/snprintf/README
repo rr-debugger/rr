@@ -1,9 +1,13 @@
 snprintf.c is C99-snprintf by Holger Weiss, based on code by Patrick Powell,
-taken verbatim from
+taken from
 https://github.com/weiss/c99-snprintf/blob/27b59ac13b47414000e83f05a246008425c22bb7/snprintf.c
 See also http://www.jhweiss.de/software/snprintf.html
 
-It is used by remix's self-contained runtime.
+It is used by remix's self-contained runtime. We made the following change:
+
+* Added __attribute__((target("sse"))) to rpl_vsnprintf, fmtflt, getexponent,
+  cast, myround and mypow10, since remix code is otherwise compiled without
+  SSE2 (see REMIX_ISA_FLAGS in CMakeLists.txt).
 
 Patrick Powell's code "may be used for any purpose as long as this notice
 remains intact on all source code distributions". Holger Weiss's changes "may

@@ -18,6 +18,8 @@
 #include "MonitoredSharedMemory.h"
 #include "RecordSession.h"
 #include "RecordTask.h"
+#include "RemixModule.h"
+#include "ReplayTask.h"
 #include "Session.h"
 #include "Task.h"
 #include "core.h"
@@ -966,13 +968,12 @@ bool AddressSpace::has_rr_page() const {
 }
 
 void AddressSpace::protect(Task* t, remote_ptr<void> addr, size_t num_bytes,
-                           int prot) {
+                           int prot, ProtectSource source) {
   LOG(debug) << "mprotect(" << addr << ", " << num_bytes << ", " << HEX(prot)
              << ")";
 
   MemoryRange last_overlap;
-  auto protector = [this, prot, &last_overlap](Mapping m,
-                                               MemoryRange rem) {
+  auto protector = [this, t, prot, source, &last_overlap](const Mapping& m, const MemoryRange& rem) {
     LOG(debug) << "  protecting (" << rem << ") ...";
 
     remove_from_map(m.map);
@@ -1008,6 +1009,11 @@ void AddressSpace::protect(Task* t, remote_ptr<void> addr, size_t num_bytes,
         [new_prot](const KernelMapping& km) { return km.set_prot(new_prot); });
     add_to_map(overlap);
     last_overlap = overlap.map;
+
+    if (source == MPROTECT_SYSCALL && remix_module_) {
+      remix_module_->notify_mprotect(static_cast<ReplayTask*>(t), overlap.map,
+                                     new_prot);
+    }
 
     // If the last segment we protect overflows the
     // region, remap the overflow region with previous
@@ -1347,12 +1353,26 @@ bool AddressSpace::notify_watchpoint_fired(uintptr_t debug_status,
   return triggered;
 }
 
-void AddressSpace::notify_written(remote_ptr<void> addr, size_t num_bytes,
-                                  uint32_t flags) {
+void AddressSpace::notify_written(Task* t, remote_ptr<void> addr,
+                                  size_t num_bytes, uint32_t flags) {
   if (!(flags & Task::IS_BREAKPOINT_RELATED)) {
     update_watchpoint_values(addr, addr + num_bytes);
   }
   session()->accumulate_bytes_written(num_bytes);
+  // Don't notify remix modules of writes that are adding or removing a
+  // breakpoint. Remix execution normally doesn't require real breakpoints.
+  // However, in some rare cases (prepare_clone) we need to call
+  // Task::finish_emulated_syscall to get out of the kernel syscall-stop and
+  // into a signal-stop, which requires setting a breakpoint in some cases.
+  if (remix_module_) {
+    if (flags & Task::IS_BREAKPOINT_RELATED) {
+      remix_module_->notify_breakpoint_changed(static_cast<ReplayTask*>(t),
+                                               MemoryRange(addr, num_bytes));
+    } else {
+      remix_module_->notify_written(static_cast<ReplayTask*>(t),
+                                    MemoryRange(addr, num_bytes));
+    }
+  }
 }
 
 void AddressSpace::remove_all_watchpoints() {
@@ -1457,7 +1477,12 @@ void AddressSpace::unmap_internal(Task* t, remote_ptr<void> addr,
     }
   };
   for_each_in_range(addr, num_bytes, unmapper);
+
   update_watchpoint_values(addr, addr + num_bytes);
+  if (remix_module_) {
+    remix_module_->notify_unmapped(static_cast<ReplayTask*>(t),
+                                   MemoryRange(addr, num_bytes));
+  }
 }
 
 // madvise applies the advice only to mapped memory, failing with ENOMEM
@@ -1485,7 +1510,7 @@ void AddressSpace::add_range_where_mapped(set<MemoryRange>& ranges,
   }
 }
 
-void AddressSpace::advise(Task*, remote_ptr<void> addr, ssize_t num_bytes,
+void AddressSpace::advise(Task* t, remote_ptr<void> addr, ssize_t num_bytes,
                           int advice) {
   LOG(debug) << "madvise(" << addr << ", " << num_bytes << ", " << advice
              << ")";
@@ -1506,6 +1531,11 @@ void AddressSpace::advise(Task*, remote_ptr<void> addr, ssize_t num_bytes,
       break;
     default:
       break;
+  }
+
+  if (remix_module_) {
+    remix_module_->notify_madvise(static_cast<ReplayTask*>(t),
+                                  MemoryRange(addr, num_bytes), advice);
   }
 }
 
@@ -1818,15 +1848,52 @@ void AddressSpace::verify(Task* t) const {
     LOG(debug) << "Task " << t->tid << " exited unexpectedly, ignoring";
     return;
   }
-  while (!kernel_it.at_end() && mem_it != mem.end()) {
-    KernelMapping km = kernel_it.current();
-    ++kernel_it;
+  // Ignore remix module memory. The kernel's view and ours of it can differ,
+  // e.g. we record the module's file mappings as anonymous.
+  auto is_remix_memory = [this](const MemoryRange& range) {
+    return remix_module_ && remix_module_->memory_range().contains(range);
+  };
+  // Remix implements W^X by removing PROT_WRITE from pages that are both
+  // writable and executable while it has translations for them, behind our
+  // back. Restore PROT_WRITE in the kernel's view of such pages.
+  auto undo_remix_write_protection = [this](const KernelMapping& km) {
+    int wx = PROT_WRITE | PROT_EXEC;
+    if (!remix_module_ || (km.prot() & wx) != PROT_EXEC ||
+        !has_mapping(km.start())) {
+      return km;
+    }
+    const KernelMapping& m = mapping_of(km.start()).map;
+    if ((m.prot() & wx) != wx || !m.contains(km) ||
+        (m.prot() & ~PROT_WRITE) != km.prot()) {
+      return km;
+    }
+    return km.set_prot(m.prot());
+  };
+  while (true) {
+    bool have_km = false;
+    KernelMapping km;
     while (!kernel_it.at_end()) {
-      KernelMapping next_km = kernel_it.current();
-      if (!try_merge_adjacent(&km, next_km)) {
+      km = undo_remix_write_protection(kernel_it.current());
+      ++kernel_it;
+      while (!kernel_it.at_end()) {
+        KernelMapping next_km = undo_remix_write_protection(kernel_it.current());
+        if (!try_merge_adjacent(&km, next_km)) {
+          break;
+        }
+        ++kernel_it;
+      }
+      if (!is_remix_memory(km)) {
+        have_km = true;
         break;
       }
-      ++kernel_it;
+    }
+    while (mem_it != mem.end() && is_remix_memory(mem_it->second.map)) {
+      ++mem_it;
+    }
+    if (!have_km || mem_it == mem.end()) {
+      ASSERT(t, !have_km && mem_it == mem.end())
+          << "Mapping count mismatch";
+      break;
     }
 
     KernelMapping vm = mem_it->second.map;
@@ -1837,8 +1904,6 @@ void AddressSpace::verify(Task* t) const {
 
     assert_segments_match(t, vm, km);
   }
-
-  ASSERT(t, kernel_it.at_end() && mem_it == mem.end());
 }
 
 // Just a place that rr's AutoSyscall functionality can use as a syscall
@@ -1936,6 +2001,13 @@ AddressSpace::AddressSpace(Session* session, const AddressSpace& o,
     // The original address space continues to have exclusive ownership of
     // all local mappings.
     m.second.local_addr = nullptr;
+  }
+
+  if (o.remix_module_ && session->is_replaying()) {
+    remix_module_ = RemixModule::shr_ptr(new RemixModule(*o.remix_module_));
+    // XXX When cloning to a diversion session we leave the remix module code
+    // and data lying around in the diversion address space. This is probably
+    // harmless but we may need to clean it up at some point.
   }
 
   for (auto& it : o.breakpoints) {
@@ -2284,6 +2356,10 @@ void AddressSpace::map_and_coalesce(
   coalesce_around(t, ins.first);
 
   update_watchpoint_values(m.start(), m.end());
+
+  if (remix_module_) {
+    remix_module_->notify_mapped(static_cast<ReplayTask*>(t), m, m.prot());
+  }
 }
 
 static bool could_be_stack(const KernelMapping& km) {
@@ -2656,6 +2732,21 @@ bool AddressSpace::range_is_private_mapping(const MemoryRange& range) const {
     r = MemoryRange(m.map.end(), r.end());
   }
   return true;
+}
+
+void AddressSpace::load_remix(ReplayTask* t, const MemoryRange& range,
+                              const string& path,
+                              shared_ptr<RemixToolHost> host,
+                              intptr_t init_cookie) {
+  ASSERT(t, !remix_module_) << "Module already assigned";
+  remix_module_ = shared_ptr<RemixModule>(
+      new RemixModule(t, range, path, host, init_cookie));
+}
+
+void AddressSpace::unload_remix(ReplayTask* t) {
+  ASSERT(t, remix_module_ != nullptr) << "Module not assigned";
+  remix_module_->unload(t);
+  remix_module_ = nullptr;
 }
 
 } // namespace rr

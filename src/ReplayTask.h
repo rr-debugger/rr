@@ -95,6 +95,16 @@ public:
     return name_;
   }
 
+  /**
+   * Emulate the kernel's syscall-restart logic from do_signal.
+   */
+  void maybe_restart_syscall();
+
+  static void ensure_initialized_remix_module(ReplayTask* rt,
+                                              const MemoryRange& module_range,
+                                              bool account_for_execve);
+  static bool next_event_is_execve_exit(ReplayTask* rt);
+
 private:
   template <typename Arch> void init_buffers_arch();
 

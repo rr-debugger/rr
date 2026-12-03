@@ -57,6 +57,8 @@ void set_all_logging(LogLevel level);
  */
 void set_logging(const char* name, LogLevel level);
 
+LogLevel get_log_level(const std::string& name);
+
 std::ostream& operator<<(std::ostream& stream,
                          const std::vector<uint8_t>& bytes);
 

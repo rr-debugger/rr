@@ -5,6 +5,7 @@
 #include "AutoRemoteSyscalls.h"
 #include "PreserveFileMonitor.h"
 #include "ReplaySession.h"
+#include "RemixModule.h"
 #include "log.h"
 #include "rr/rr.h"
 
@@ -239,7 +240,9 @@ void ReplayTask::set_return_value_from_trace() {
 }
 
 void ReplayTask::set_real_tid_and_update_serial(pid_t tid) {
-  hpc.set_tid(tid);
+  if (hpc) {
+    hpc->set_tid(tid);
+  }
   this->tid = tid;
   serial = session().next_task_serial();
 }
@@ -249,6 +252,37 @@ const ExtraRegisters& ReplayTask::extra_regs() {
     ASSERT(this, false) << "Can't find task for infallible extra_regs";
   }
   return extra_registers;
+}
+
+void ReplayTask::maybe_restart_syscall() {
+  /* See "Did we come from a system call?" code in do_signal in arch/x86/kernel/signal.c.
+     handle_signal has different logic, but that shouldn't matter since it simply
+     modifies the state that is saved to a sigframe handler... which we get from
+     the recording.
+     One thing we need to be careful about: that after we've made these changes,
+     the kernel doesn't make them again (if this is called during regular non-remix
+     replay). But that follows because we only make changes here if orig_rax >= 0,
+     in which case rax is set to something >= 0, so the kernel won't see any of the
+     error values in rax.
+  */
+  if (regs().original_syscallno() >= 0) {
+    switch (regs().syscall_result_signed()) {
+      case -ERESTARTNOHAND:
+      case -ERESTARTSYS:
+      case -ERESTARTNOINTR:
+      case -ERESTART_RESTARTBLOCK: {
+        Registers r = regs();
+        if (r.syscall_result_signed() == -ERESTART_RESTARTBLOCK) {
+          r.set_syscallno(syscall_number_for_restart_syscall(arch()));
+        } else {
+          r.set_syscallno(r.original_syscallno());
+        }
+        r.set_ip(r.ip() - 2);
+        set_regs(r);
+        break;
+      }
+    }
+  }
 }
 
 void ReplayTask::will_resume_execution(ResumeRequest, WaitRequest, TicksRequest,
@@ -295,6 +329,39 @@ bool ReplayTask::post_vm_clone(CloneReason reason, int flags, Task* origin) {
   }
 
   return false;
+}
+
+void ReplayTask::ensure_initialized_remix_module(ReplayTask* rt,
+                                                 const MemoryRange& module_range,
+                                                 bool account_for_execve) {
+  if (!rt) {
+    return;
+  }
+  auto remix_module = rt->vm()->remix_module();
+  if (remix_module) {
+    return;
+  }
+
+  string tool_path = resource_path() + "lib/rr/librrremix_NullTool";
+  LOG(debug) << "Loading tool " << tool_path << " at time "
+             << rt->session().trace_reader().time();
+  rt->vm()->load_remix(rt, module_range, tool_path, nullptr, 0);
+  auto module = rt->vm()->remix_module();
+  if (account_for_execve) {
+    module->did_complete_execve(rt);
+  }
+}
+
+bool ReplayTask::next_event_is_execve_exit(ReplayTask* rt) {
+  if (!rt) {
+    return false;
+  }
+  auto event = rt->current_trace_frame().event();
+  if (!event.is_syscall_event()) {
+    return false;
+  }
+  return event.Syscall().state == EXITING_SYSCALL &&
+         is_execve_syscall(event.Syscall().number, event.Syscall().arch());
 }
 
 } // namespace rr

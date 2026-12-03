@@ -206,6 +206,8 @@ public:
    */
   Ticks tick_count() const { return ticks; }
 
+  void set_tick_count(Ticks count) { ticks = count; }
+
   /**
    * Return the path of this fd as /proc/<pid>/fd/<fd>
    */
@@ -963,7 +965,7 @@ public:
   // Current rseq state if registered
   std::unique_ptr<RseqState> rseq_state;
 
-  PerfCounters hpc;
+  std::unique_ptr<PerfCounters> hpc;
 
   /* This is always the "real" tid of the tracee. For a detached proxy,
    * it's the proxy tid. */
@@ -1097,6 +1099,8 @@ public:
   remote_code_ptr last_execution_resume() const {
     return address_of_last_execution_resume;
   }
+  // TODO We could support per-thread enabling of remix execution
+  bool remix_execution_enabled() { return as->remix_module() != nullptr; }
 
   bool was_reaped() const {
     return was_reaped_;

@@ -47,6 +47,7 @@ option(force32bit "Force a 32-bit rr build, rather than both 64 and 32-bit. rr w
 option(disable32bit "On a 64-bit platform, avoid requiring a 32-bit cross-compilation toolchain by not building 32-bit components. rr will be able to record 32-bit processes but not replay them.")
 option(staticlibs "Force usage of static linkage for non-standard libraries like capnproto")
 option(bpf "Enable bpf acceleration")
+option(remix "Enable remix build")
 option(asan "Build with address sanitizer enabled.")
 option(intel_pt_decoding "Build with Intel PT decoding enabled.")
 option(strip "Strip debug info from rr binary")
@@ -665,6 +666,7 @@ set(RR_SOURCES
   src/record_syscall.cc
   src/RecordTask.cc
   src/Registers.cc
+  src/RemixModule.cc
   src/remote_code_ptr.cc
   src/ReplayCommand.cc
   src/ReplaySession.cc
@@ -991,6 +993,58 @@ if(rr_32BIT AND rr_64BIT)
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/rr
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/rr)
+endif()
+
+if(remix)
+  find_package(DynamoRIO REQUIRED)
+
+  set(REMIX_SOURCES
+    src/remix/engine.cc
+    src/remix/fragment_stubs.S
+    src/remix/Generator.cc
+    src/remix/libc.cc
+    src/remix/mmap.cc
+    src/remix/remix.cc
+    src/remix/remix_util.cc
+    src/remix/Translation.cc
+    src/remix/xsave_utils.cc
+    third-party/dlmalloc/malloc.c
+    third-party/snprintf/snprintf.c
+  )
+  # Avoid using AVX etc in remix code
+  set(REMIX_ISA_FLAGS "-march=x86-64 -mno-sse2 -mno-avx")
+  # We disable builtin "printf" because that sometimes gets optimized to
+  # putchar, which has an extern_inline definition that we can't easily
+  # implement in libc.cc
+  set(REMIX_FLAGS "${RR_FLAGS} ${REMIX_ISA_FLAGS} -DLINUX -DX86_64 -DDR_FAST_IR -fno-builtin-printf -fno-exceptions -fno-rtti -fno-stack-protector -fno-threadsafe-statics -U_FORTIFY_SOURCE -U_GLIBCXX_ASSERTIONS -D_GLIBCXX_NO_ASSERTIONS")
+  set_source_files_properties(${REMIX_SOURCES}
+                              PROPERTIES COMPILE_FLAGS "${REMIX_FLAGS}")
+  set_source_files_properties(third-party/snprintf/snprintf.c
+                              PROPERTIES COMPILE_FLAGS "${RR_FLAGS_RELEASE} ${REMIX_ISA_FLAGS} -DHAVE_STDARG_H=1 -DHAVE_STDLIB_H=1 -DHAVE_FLOAT_H=1 -DHAVE_ASPRINTF=1 -Wno-strict-prototypes -fno-stack-protector")
+  set_source_files_properties(third-party/dlmalloc/malloc.c
+                              PROPERTIES COMPILE_FLAGS "${RR_FLAGS_RELEASE} ${REMIX_ISA_FLAGS} -fno-builtin-malloc -include sys/user.h -DHAVE_MREMAP=0 -DHAVE_MORECORE=0 -DNO_MALLOC_STATS=1 -Dmalloc_getpagesize=PAGE_SIZE -DLACKS_TIME_H=1 -Wno-strict-prototypes -fno-stack-protector")
+  set(REMIX_TOOLS
+    NullTool
+  )
+  foreach(tool ${REMIX_TOOLS})
+    set_source_files_properties(src/remix/tool/${tool}.cc
+                                PROPERTIES COMPILE_FLAGS "${REMIX_FLAGS}")
+    add_library(rrremix_${tool}
+      ${REMIX_SOURCES}
+      src/remix/tool/${tool}.cc
+    )
+    # Don't use configure_DynamoRIO_decoder/client: they rewrite the global
+    # compile flags. We already define what DynamoRIO's headers need in
+    # REMIX_FLAGS.
+    target_include_directories(rrremix_${tool} PRIVATE ${DynamoRIO_INCLUDE_DIRS})
+    target_link_libraries(rrremix_${tool} drdecode drmemfuncs)
+    set_target_properties(rrremix_${tool} PROPERTIES LINK_FLAGS "-nostdlib -Wl,-Bsymbolic ${LINKER_FLAGS}")
+    add_custom_command(TARGET rrremix_${tool} POST_BUILD
+                       COMMAND python3 ARGS ${CMAKE_SOURCE_DIR}/src/remix/validate_library.py $<TARGET_FILE:rrremix_${tool}>
+                       VERBATIM)
+    install(TARGETS rrremix_${tool}
+            DESTINATION lib/rr)
+  endforeach(tool)
 endif()
 
 ##--------------------------------------------------
