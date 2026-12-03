@@ -14,6 +14,11 @@
 #define XINUSE_HI16_ZMM (1 << 7)
 #define XSAVE_REGION_MAXIMUM_SIZE 11008
 
+// NB: All functions in this file operate on trace layout XSAVE regions except
+// convert_host_trace_xsave_region.
+
+void note_trace_cpuid_data_for_component(int component, uint32_t eax, uint32_t ebx, uint32_t ecx);
+
 enum SaveRestore { IS_SAVE, IS_RESTORE };
 // For now we'll assume at most 32 state commponents and at most a 32-bit size
 // bound on the xsave area. That should be enough for all time!
@@ -46,5 +51,9 @@ uint64_t xinuse(void);
 uint64_t rbfm(void);
 
 void xsave_init();
+
+void* memcpy_no_simd(void* dst, const void* src, size_t len);
+
+void convert_host_trace_xsave_region(int opcode, char* input_xsave_area, char* output_xsave_area);
 
 #endif

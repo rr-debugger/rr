@@ -97,6 +97,17 @@ enum {
   // Generate STOPPED_SYNC_SIGNAL on CPUID executions.
   // If not set, trap to HANDLE_UNRECORDED_CPUID_FAULT_ADDRESS instead.
   REMIX_INIT_CPUID_FAULTING = 0x01,
+  // Correct Intel RCP/RSQRT results to match AMD behavior, or vice versa
+  REMIX_INIT_CORRECT_RCP_RSQRT = 0x02,
+  // Correct LZCNT results if the trace was recorded on a CPU without LZCNT,
+  // or vice versa.
+  REMIX_INIT_CORRECT_LZCNT = 0x04,
+  // Correct TZCNT results if the trace was recorded on a CPU without TZCNT,
+  // or vice versa.
+  REMIX_INIT_CORRECT_TZCNT = 0x08,
+  // Correct XSAVE region layout between the host and the trace.
+  // NB: Only handles different offsets.
+  REMIX_INIT_CORRECT_XSAVE_REGION_LAYOUT = 0x10,
 };
 
 /**
@@ -261,6 +272,8 @@ void remix_will_change_state(pid_t rec_tid, uint32_t rec_tid_serial,
 void remix_notify_modified_ranges(ModifiedRangeAndProt* ranges, int num_ranges);
 
 enum RemixQuirk {
+  // Note trace XSAVE component data for leaf arg2 with size/offset/flags in arg3/4/5.
+  XSAVE_COMPONENT_DATA,
   // Allow RDRAND in the specified range arg2..arg3
   ALLOW_RDRAND,
 };

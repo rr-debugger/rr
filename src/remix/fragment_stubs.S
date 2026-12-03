@@ -498,6 +498,109 @@ fun: \
         jmp *%r11
         END_FUNCTION(handle_xsave_stub)
 
+        /* On entry, %xmm0 is the value to correct, %r8 is the emulation table to use,
+           %r10 is the return address.
+           saved_mm_regs+32 has the input value.
+           On exit, %r9 and %r11 are trashed and %xmm0 is the result.
+         */
+        BEGIN_FUNCTION(correct_single_rcp_rsqrt_stub)
+        SAVE_FLAGS()
+        movdqa %xmm4,(saved_mm_regs + 4*16)(%rip)
+        mov (saved_mm_regs + 32)(%rip),%r9d
+        shr $11,%r9d
+        movzxb (22*4)(%r8,%r9,1),%r9d
+        /* this clears the high bits of XMM4 */
+        movss (%r8,%r9,4),%xmm4
+        xorps %xmm4,%xmm0
+        movdqa (saved_mm_regs + 4*16)(%rip),%xmm4
+        RESTORE_FLAGS()
+        jmp *%r10
+        END_FUNCTION(correct_single_rcp_rsqrt_stub)
+
+
+        /* Builds an XOR correction at saved_mm_reg + 64 */
+#define CORRECT_PACKED_RCP_RSQRT_LANE(offset)          \
+        mov (saved_mm_regs + 32 + offset)(%rip),%r9d;  \
+        shr $11,%r9d;                                  \
+        movzxb (22*4)(%r8,%r9,1),%r9d;                 \
+        mov (%r8,%r9,4),%r9d;                          \
+        mov %r9d,(saved_mm_regs + 64 + offset)(%rip)
+
+        /* On entry, %xmm0 is the value to correct, %r8 is the emulation table to use,
+           %r10 is the return address.
+           saved_mm_regs+32 has the input value.
+           On exit, %r9 and %r11 are trashed and %xmm0 is the result.
+         */
+        BEGIN_FUNCTION(correct_packed_rcp_rsqrt_stub)
+        SAVE_FLAGS()
+        CORRECT_PACKED_RCP_RSQRT_LANE(0)
+        CORRECT_PACKED_RCP_RSQRT_LANE(4)
+        CORRECT_PACKED_RCP_RSQRT_LANE(8)
+        CORRECT_PACKED_RCP_RSQRT_LANE(12)
+        xorps (saved_mm_regs + 64)(%rip),%xmm0
+        RESTORE_FLAGS()
+        jmp *%r10
+        END_FUNCTION(correct_packed_rcp_rsqrt_stub)
+
+
+        /* On entry, %xmm0 is the value to correct, %r8 is the emulation table to use,
+           %r10 is the return address.
+           saved_mm_regs+32 has the input value.
+           On exit, %r9 and %r11 are trashed and %xmm0 is the result.
+         */
+        BEGIN_FUNCTION(correct_single_vex_rcp_rsqrt_stub)
+        SAVE_FLAGS()
+        movdqa %xmm4,(saved_mm_regs + 4*16)(%rip)
+        mov (saved_mm_regs + 32)(%rip),%r9d
+        shr $11,%r9d
+        movzxb (22*4)(%r8,%r9,1),%r9d
+        /* this clears the high bits of XMM4 */
+        vmovss (%r8,%r9,4),%xmm4
+        vxorps %xmm4,%xmm0,%xmm0
+        movdqa (saved_mm_regs + 4*16)(%rip),%xmm4
+        RESTORE_FLAGS()
+        jmp *%r10
+        END_FUNCTION(correct_single_vex_rcp_rsqrt_stub)
+
+
+        /* On entry, %xmm0 is the value to correct, %r8 is the emulation table to use,
+           %r10 is the return address.
+           saved_mm_regs+32 has the input value.
+           On exit, %r9 and %r11 are trashed and %xmm0 is the result.
+         */
+        BEGIN_FUNCTION(correct_packed_vex_rcp_rsqrt_stub)
+        SAVE_FLAGS()
+        CORRECT_PACKED_RCP_RSQRT_LANE(0)
+        CORRECT_PACKED_RCP_RSQRT_LANE(4)
+        CORRECT_PACKED_RCP_RSQRT_LANE(8)
+        CORRECT_PACKED_RCP_RSQRT_LANE(12)
+        vxorps (saved_mm_regs + 4*16)(%rip),%xmm0,%xmm0
+        RESTORE_FLAGS()
+        jmp *%r10
+        END_FUNCTION(correct_packed_vex_rcp_rsqrt_stub)
+
+
+        /* On entry, %ymm0 is the value to correct, %r8 is the emulation table to use,
+           %r10 is the return address.
+           saved_mm_regs+32 has the input value.
+           On exit, %r9 and %r11 are trashed and %ymm0 is the result.
+         */
+        BEGIN_FUNCTION(correct_packed_ymm_rcp_rsqrt_stub)
+        SAVE_FLAGS()
+        CORRECT_PACKED_RCP_RSQRT_LANE(0)
+        CORRECT_PACKED_RCP_RSQRT_LANE(4)
+        CORRECT_PACKED_RCP_RSQRT_LANE(8)
+        CORRECT_PACKED_RCP_RSQRT_LANE(12)
+        CORRECT_PACKED_RCP_RSQRT_LANE(16)
+        CORRECT_PACKED_RCP_RSQRT_LANE(20)
+        CORRECT_PACKED_RCP_RSQRT_LANE(24)
+        CORRECT_PACKED_RCP_RSQRT_LANE(28)
+        vxorps (saved_mm_regs + 4*16)(%rip),%ymm0,%ymm0
+        RESTORE_FLAGS()
+        jmp *%r10
+        END_FUNCTION(correct_packed_ymm_rcp_rsqrt_stub)
+
+
         /* On entry, %r10 is the return address. On exit, %r9 and %r11 are trashed. */
         BEGIN_FUNCTION(pushf_stub)
         pushf

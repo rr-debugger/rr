@@ -471,7 +471,7 @@ static void serve_replay_no_debugger(const string& trace_dir,
     if (flags.use_remix && replay_session->done_initial_exec()) {
       auto rt = replay_session->current_task();
       ReplayTask::ensure_initialized_remix_module(rt, module_range,
-        account_for_execve_exit);
+        DEFAULT_TEST_OPTIONS, account_for_execve_exit);
     }
   }
 

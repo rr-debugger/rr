@@ -88,6 +88,11 @@ struct FragmentAnalysis {
   int last_instruction_with_dead_flags;
 };
 
+struct RcpRsqrtEmulationTable {
+  int values[22];
+  char deltas[1 << 21];
+};
+
 /**
  * Class controlling code generation for a fragment.
  * Contains state that gets set as we generate instrumented code,
@@ -219,6 +224,10 @@ public:
   void emit_int_syscall();
   void emit_handle_unrecorded_cpuid_fault();
   void emit_flush_pending_fip();
+  void emit_corrected_rcp_rsqrt(GeneratedFragment* generated, app_pc end_pc,
+                                const RcpRsqrtEmulationTable* table, AsmStub stub);
+  void emit_corrected_lzcnt();
+  void emit_corrected_tzcnt();
   /* Trashes R11 */
   void emit_popf();
   /* Trashes R11 */
@@ -577,7 +586,9 @@ public:
           // These writes are only partial. Therefore the instruction requires
           // these registers as inputs too.
           analysis.scratch_regs_read |= mask;
-        } else if (opcode == OP_bsf || opcode == OP_bsr) {
+        } else if (opcode == OP_bsf || opcode == OP_bsr ||
+            (correct_tzcnt && opcode == OP_tzcnt) ||
+            (correct_lzcnt && opcode == OP_lzcnt)) {
           // The bsf/bsr instructions can leave the destination unchanged.
           analysis.scratch_regs_read |= mask;
         }

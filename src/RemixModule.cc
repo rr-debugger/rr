@@ -198,9 +198,24 @@ static void set_tracing_from_environment() {
   }
 }
 
+static bool cpu_is_amd() {
+  static bool result = is_cpu_amd(all_cpuid_records());
+  return result;
+}
+
+static bool cpu_has_lzcnt() {
+  static bool result = is_cpu_abm_enabled(all_cpuid_records());
+  return result;
+}
+
+static bool cpu_has_tzcnt() {
+  static bool result = is_cpu_bmi1_enabled(all_cpuid_records());
+  return result;
+}
+
 RemixModule::RemixModule(ReplayTask* t, const MemoryRange& mem,
                          const string& path, shared_ptr<RemixToolHost> host,
-                         intptr_t cookie)
+                         intptr_t cookie, RemixTestOptions test_options)
     : host(std::move(host)),
       mem_base(mem.start()),
       mem_end(mem.end()),
@@ -290,10 +305,32 @@ RemixModule::RemixModule(ReplayTask* t, const MemoryRange& mem,
     if (t->session().trace_reader().uses_cpuid_faulting()) {
       flags |= REMIX_INIT_CPUID_FAULTING;
     }
+    bool is_amd = test_options.force_emulate_amd || cpu_is_amd();
+    if (is_amd != is_cpu_amd(t->session().trace_reader().cpuid_records())) {
+      flags |= REMIX_INIT_CORRECT_RCP_RSQRT;
+    }
+    bool has_lzcnt = !test_options.force_emulate_no_lzcnt_tzcnt && cpu_has_lzcnt();
+    if (has_lzcnt != is_cpu_abm_enabled(t->session().trace_reader().cpuid_records())) {
+      flags |= REMIX_INIT_CORRECT_LZCNT;
+    }
+    bool has_tzcnt = !test_options.force_emulate_no_lzcnt_tzcnt && cpu_has_tzcnt();
+    if (has_tzcnt != is_cpu_bmi1_enabled(t->session().trace_reader().cpuid_records())) {
+      flags |= REMIX_INIT_CORRECT_TZCNT;
+    }
+    if (t->session().remix_needs_xsave_emulation() || test_options.force_emulate_xsave_region_layout_difference) {
+      flags |= REMIX_INIT_CORRECT_XSAVE_REGION_LAYOUT;
+    }
 
     init_cookie = call(t, init_fn, &remix_uid, free_start(), free_end(), cookie,
                        flags,
                        t->session().trace_reader().xcr0());
+
+    for (auto& record: t->session().trace_reader().cpuid_records()) {
+      if (record.eax_in == 0xd) {
+        notify_remix_apply_quirk(t, RemixQuirk::XSAVE_COMPONENT_DATA, record.ecx_in,
+                                 record.out.eax, record.out.ebx, record.out.ecx);
+      }
+    }
   } else {
     init_cookie = 0;
   }

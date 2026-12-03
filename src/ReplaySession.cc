@@ -167,12 +167,12 @@ static bool tracee_xsave_enabled(const TraceReader& trace_in) {
   return (record->out.ecx & OSXSAVE_FEATURE_FLAG) != 0;
 }
 
-static void check_xsave_compatibility(const TraceReader& trace_in) {
+static bool check_xsave_compatibility(const TraceReader& trace_in, const ReplaySession::Flags& flags) {
   if (!tracee_xsave_enabled(trace_in)) {
     // Tracee couldn't use XSAVE so everything should be fine.
     // If it didn't detect absence of XSAVE and actually executed an XSAVE
     // and got a fault then replay will probably diverge :-(
-    return;
+    return false;
   }
   if (!xsave_enabled()) {
     // Replaying on a super old CPU that doesn't even support XSAVE!
@@ -181,7 +181,7 @@ static void check_xsave_compatibility(const TraceReader& trace_in) {
               "now; Replay will probably fail because glibc dynamic loader "
               "uses XSAVE\n\n");
     }
-    return;
+    return false;
   }
 
   uint64_t tracee_xcr0 = trace_in.xcr0();
@@ -211,6 +211,7 @@ static void check_xsave_compatibility(const TraceReader& trace_in) {
   }
 
   bool check_alignment = tracee_xsavec && our_xsavec;
+  bool needs_remix_xsave_emulation = false;
   // Check that sizes and offsets of supported XSAVE areas area all identical.
   // An Intel employee promised this on a mailing list...
   // https://lists.xen.org/archives/html/xen-devel/2013-09/msg00484.html
@@ -222,17 +223,21 @@ static void check_xsave_compatibility(const TraceReader& trace_in) {
       find_cpuid_record(trace_in.cpuid_records(), CPUID_GETXSAVE, feature);
     CPUIDData data = cpuid(CPUID_GETXSAVE, feature);
     if (!record || record->out.eax != data.eax ||
-        record->out.ebx != data.ebx ||
+        // Remix can handle offset differences.
+        ((needs_remix_xsave_emulation |= (record->out.ebx != data.ebx)) && !flags.always_remix) ||
         (check_alignment && (record->out.ecx & 2) != (data.ecx & 2))) {
       CLEAN_FATAL()
           << "XSAVE offset/size/alignment differs for feature " << feature
           << "; H. Peter Anvin said this would never happen!";
     }
   }
+
+  return needs_remix_xsave_emulation;
 }
 
 ReplaySession::ReplaySession(const std::string& dir, const Flags& flags)
     : emu_fs(EmuFs::create()),
+      remix_needs_xsave_emulation_(false),
       trace_in(dir),
       trace_frame(),
       current_step(),
@@ -269,25 +274,26 @@ ReplaySession::ReplaySession(const std::string& dir, const Flags& flags)
   trace_start_time = trace_frame.monotonic_time();
 
   if (!flags.replay_stops_at_first_execve) {
+    if (is_x86ish(trace_in.arch())) {
+      if (!flags.always_remix) {
+        if (trace_in.uses_cpuid_faulting() && !has_cpuid_faulting()) {
+          CLEAN_FATAL()
+            << "Trace was recorded with CPUID faulting enabled, but this\n"
+               "system does not support CPUID faulting.";
+        }
+        if (!has_cpuid_faulting() && !cpuid_compatible(trace_in.cpuid_records())) {
+          CLEAN_FATAL()
+            << "Trace was recorded on a machine with different CPUID values\n"
+               "and CPUID faulting is not enabled; replay will not work.";
+        }
+      }
+      remix_needs_xsave_emulation_ = check_xsave_compatibility(trace_in, flags);
+    }
+
     if (!PerfCounters::supports_ticks_semantics(ticks_semantics_)) {
       CLEAN_FATAL()
           << "Trace was recorded on a machine that defines ticks differently\n"
              "to this machine; replay will not work.";
-    }
-
-    if (is_x86ish(trace_in.arch())) {
-      if (trace_in.uses_cpuid_faulting() && !has_cpuid_faulting()) {
-        CLEAN_FATAL()
-            << "Trace was recorded with CPUID faulting enabled, but this\n"
-              "system does not support CPUID faulting.";
-      }
-      if (!has_cpuid_faulting() && !cpuid_compatible(trace_in.cpuid_records())) {
-        CLEAN_FATAL()
-            << "Trace was recorded on a machine with different CPUID values\n"
-              "and CPUID faulting is not enabled; replay will not work.";
-      }
-
-      check_xsave_compatibility(trace_in);
     }
   }
 
@@ -313,6 +319,7 @@ ReplaySession::ReplaySession(const ReplaySession& other)
       emu_fs(EmuFs::create()),
       tracee_output_fd_(other.tracee_output_fd_),
       remix_module_range_(other.remix_module_range_),
+      remix_needs_xsave_emulation_(other.remix_needs_xsave_emulation_),
       trace_in(other.trace_in),
       trace_frame(other.trace_frame),
       current_step(other.current_step),

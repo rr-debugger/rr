@@ -148,6 +148,15 @@ extern "C" AsmStub ret_stub;
 
 extern "C" AsmStub directed_return_stub;
 
+extern "C" AsmStub correct_single_rcp_rsqrt_stub;
+extern "C" AsmStub correct_packed_rcp_rsqrt_stub;
+extern "C" AsmStub correct_single_vex_rcp_rsqrt_stub;
+extern "C" AsmStub correct_packed_vex_rcp_rsqrt_stub;
+extern "C" AsmStub correct_packed_ymm_rcp_rsqrt_stub;
+
+const RcpRsqrtEmulationTable* zen_rcp();
+const RcpRsqrtEmulationTable* zen_rsqrt();
+
 static const int INDIRECT_JUMP_STUB_COUNT = 8;
 static uint8_t* indirect_jump_stubs[TRANSLATION_MODES][INDIRECT_JUMP_STUB_COUNT] =
     { {
@@ -315,13 +324,181 @@ void Generator::emit_flush_pending_fip() {
   emit_.label(label);
 }
 
+void Generator::emit_corrected_rcp_rsqrt(GeneratedFragment* generated,
+                                         app_pc end_pc,
+                                         const RcpRsqrtEmulationTable* table,
+                                         AsmStub stub) {
+  instr_t& instruction = current_instruction();
+  if (!correct_rcp_rsqrt) {
+    emit_.instruction(instruction);
+    return;
+  }
+
+  emit_spill_scratch_registers();
+  set_scratch_regs_match_application(0);
+  scratch_regs_hold_rip = 0;
+  emit_.lea(Assembler::IPRelConst(table), R8());
+
+  opnd_t dst_operand = instr_get_dst(&instruction, 0);
+  remix_assert(OPND_IS_REG(dst_operand));
+  reg_id_t dst_reg = OPND_GET_REG(dst_operand);
+  reg_id_t tmp_reg;
+  bool is_vex;
+  bool is_vex_single;
+  bool is_single;
+  if (opnd_get_size(dst_operand) == OPSZ_32) {
+    tmp_reg = DR_REG_YMM0;
+    stub = correct_packed_ymm_rcp_rsqrt_stub;
+    is_vex = true;
+    is_vex_single = false;
+    is_single = false;
+  } else {
+    is_vex = stub == correct_single_vex_rcp_rsqrt_stub || stub == correct_packed_vex_rcp_rsqrt_stub;
+    is_vex_single = stub == correct_single_vex_rcp_rsqrt_stub;
+    is_single = stub == correct_single_rcp_rsqrt_stub || stub == correct_single_vex_rcp_rsqrt_stub;
+    tmp_reg = DR_REG_XMM0;
+  }
+
+  // Save temp register value
+  if (is_vex) {
+    // Save full YMM register since we might clear the upper bits
+    emit_.mov(Reg256::YMM0(), Assembler::IPRel256(saved_mm_regs));
+  } else {
+    // Avoid using non-VEX instructions; YMM might not even be present
+    emit_.mov(Reg128::XMM0(), Assembler::IPRel128(saved_mm_regs));
+  }
+
+  // Get the input value into tmp_reg
+  init_tmp_instruction();
+  opnd_t src_operand = instr_get_src(&instruction, is_vex_single ? 1 : 0);
+  int op;
+  if (is_single) {
+    op = OP_movss;
+  } else if (is_vex) {
+    op = OP_vmovdqu;
+  } else {
+    op = OP_movdqu;
+  }
+  instr_set_opcode(&tmp_instruction, op);
+  instr_set_num_opnds(GLOBAL_DCONTEXT, &tmp_instruction, 1, 1);
+  instr_set_src(&tmp_instruction, 0, src_operand);
+  opnd_t tmp_reg_operand = opnd_create_reg(tmp_reg);
+  instr_set_dst(&tmp_instruction, 0, tmp_reg_operand);
+  emit_.instruction(tmp_instruction);
+
+  // Save input value at saved_mm_regs+32
+  if (tmp_reg == DR_REG_YMM0) {
+    emit_.mov(Reg256::YMM0(), Assembler::IPRel256(saved_mm_regs + 32));
+  } else {
+    emit_.mov(Reg128::XMM0(), Assembler::IPRel128(saved_mm_regs + 32));
+  }
+
+  // Apply our instruction operation
+  init_tmp_instruction();
+  instr_set_opcode(&tmp_instruction, instr_get_opcode(&instruction));
+  instr_set_num_opnds(GLOBAL_DCONTEXT, &tmp_instruction, 1, is_vex_single ? 2 : 1);
+  instr_set_src(&tmp_instruction, 0, tmp_reg_operand);
+  if (is_vex_single) {
+    instr_set_src(&tmp_instruction, 1, tmp_reg_operand);
+  }
+  instr_set_dst(&tmp_instruction, 0, tmp_reg_operand);
+  emit_.instruction(tmp_instruction);
+
+  // Fix up the result(s)
+  Assembler::ForwardIPRel<int32_t> label;
+  emit_.lea(label, R10());
+  emit_.jmp_long(stub);
+  emit_.label(label);
+
+  if (dst_reg != tmp_reg) {
+    // Move result to correct register and restore value of tmp_reg
+    if (is_vex) {
+      // Copy full YMM0 since vex-encoded variants set all bits of the
+      // output register.
+      emit_.mov(Reg256::YMM0(), Reg256::from_dr(to_256(dst_reg)));
+      emit_.mov(Assembler::IPRel256(saved_mm_regs), Reg256::YMM0());
+    } else {
+      if (stub == correct_single_rcp_rsqrt_stub) {
+        // Only the bottom 32 bits of the destination XMM register are changed
+        emit_.movss(Reg128::XMM0(), Reg128::from_dr(dst_reg));
+      } else {
+        emit_.mov(Reg128::XMM0(), Reg128::from_dr(dst_reg));
+      }
+      emit_.mov(Assembler::IPRel128(saved_mm_regs), Reg128::XMM0());
+    }
+  }
+  if (is_vex_single) {
+    opnd_t merge_operand = instr_get_src(&instruction, 0);
+    remix_assert(OPND_IS_REG(merge_operand));
+    // Need to merge in bits 32-127 of input operand 0. Seriously Intel?
+    emit_.movss_v(Reg128::from_dr(OPND_GET_REG(merge_operand)), Reg128::from_dr(dst_reg), Reg128::from_dr(dst_reg));
+  }
+
+  // Emulation ends the current fragment.
+  generated->set_next_pc(end_pc);
+}
+
 static CPUIDData extended_features() {
   static CPUIDData cpuid_result = cpuid(7, 0);
   return cpuid_result;
 }
 
+static CPUIDData extended_processor_info() {
+  static CPUIDData cpuid_result = cpuid(0x80000001, 0);
+  return cpuid_result;
+}
+
+static bool cpu_has_lzcnt() {
+  return (extended_processor_info().ecx & 1 << 5) != 0;
+}
+
 static bool cpu_has_sha() {
   return (extended_features().ebx & 1 << 29) != 0;
+}
+
+void Generator::emit_corrected_lzcnt() {
+  instr_t& instruction = current_instruction();
+  if (!correct_lzcnt) {
+    emit_.instruction(instruction);
+    return;
+  }
+
+  static bool host_has_lzcnt = cpu_has_lzcnt();
+  // Backporting from a machine with lzcnt to one without is not supported.
+  remix_assert(host_has_lzcnt);
+
+  init_tmp_instruction();
+  instr_set_opcode(&tmp_instruction, OP_bsr);
+  instr_set_num_opnds(GLOBAL_DCONTEXT, &tmp_instruction, 1, 1);
+  instr_set_src(&tmp_instruction, 0, instr_get_src(&instruction, 0));
+  instr_set_dst(&tmp_instruction, 0, instr_get_dst(&instruction, 0));
+  instr_set_predicate(&tmp_instruction, DR_PRED_COMPLEX);
+  emit_.instruction(tmp_instruction);
+}
+
+bool has_tzcnt() {
+  auto cpuid_result = cpuid(0x7, 0);
+  return (cpuid_result.ebx & 1 << 3) != 0;
+}
+
+void Generator::emit_corrected_tzcnt() {
+  instr_t& instruction = current_instruction();
+  if (!correct_tzcnt) {
+    emit_.instruction(instruction);
+    return;
+  }
+
+  static bool host_has_tzcnt = has_tzcnt();
+  // Backporting from a machine with tzcnt to one without is not supported.
+  remix_assert(host_has_tzcnt);
+
+  init_tmp_instruction();
+  instr_set_opcode(&tmp_instruction, OP_bsf);
+  instr_set_num_opnds(GLOBAL_DCONTEXT, &tmp_instruction, 1, 1);
+  instr_set_src(&tmp_instruction, 0, instr_get_src(&instruction, 0));
+  instr_set_dst(&tmp_instruction, 0, instr_get_dst(&instruction, 0));
+  instr_set_predicate(&tmp_instruction, DR_PRED_COMPLEX);
+  emit_.instruction(tmp_instruction);
 }
 
 void Generator::emit_pushf(opnd_size_t operand_size) {
@@ -1269,6 +1446,22 @@ uint32_t Generator::analyze_instruction_opcode(instr_t& instruction) {
     case OP_vzeroupper:
       return TERMINATE_AFTER;
 
+    case OP_rsqrtss:
+    case OP_rsqrtps:
+    case OP_rcpss:
+    case OP_rcpps:
+    case OP_vrsqrtss:
+    case OP_vrsqrtps:
+    case OP_vrcpss:
+    case OP_vrcpps:
+      // If we are emulating, we need to terminate the fragment. Emulation
+      // will clobber the scratch registers and we might be using them (e.g.
+      // to aggregate writes).
+      if (correct_rcp_rsqrt) {
+        return TERMINATE_AFTER;
+      }
+      break;
+
     case OP_jo_short:
     case OP_jno_short:
     case OP_jb_short:
@@ -1656,6 +1849,40 @@ void Generator::output_instruction(AnalysisBase& analysis,
                 IPRel32((int32_t*)&pending_fip + 1));
       break;
 
+    // Emulate AMD rsqrt/rcp on Intel or vice versa
+    case OP_rsqrtss:
+      emit_corrected_rcp_rsqrt(generated, end_pc, zen_rsqrt(), correct_single_rcp_rsqrt_stub);
+      break;
+    case OP_rsqrtps:
+      emit_corrected_rcp_rsqrt(generated, end_pc, zen_rsqrt(), correct_packed_rcp_rsqrt_stub);
+      break;
+    case OP_rcpss:
+      emit_corrected_rcp_rsqrt(generated, end_pc, zen_rcp(), correct_single_rcp_rsqrt_stub);
+      break;
+    case OP_rcpps:
+      emit_corrected_rcp_rsqrt(generated, end_pc, zen_rcp(), correct_packed_rcp_rsqrt_stub);
+      break;
+    case OP_vrsqrtss:
+      emit_corrected_rcp_rsqrt(generated, end_pc, zen_rsqrt(), correct_single_vex_rcp_rsqrt_stub);
+      break;
+    case OP_vrsqrtps:
+      emit_corrected_rcp_rsqrt(generated, end_pc, zen_rsqrt(), correct_packed_vex_rcp_rsqrt_stub);
+      break;
+    case OP_vrcpss:
+      emit_corrected_rcp_rsqrt(generated, end_pc, zen_rcp(), correct_single_vex_rcp_rsqrt_stub);
+      break;
+    case OP_vrcpps:
+      emit_corrected_rcp_rsqrt(generated, end_pc, zen_rcp(), correct_packed_vex_rcp_rsqrt_stub);
+      break;
+
+    // Emulate lzcnt/tzcnt on unsupported CPUs, or vice versa.
+    case OP_lzcnt:
+      emit_corrected_lzcnt();
+      break;
+    case OP_tzcnt:
+      emit_corrected_tzcnt();
+      break;
+
     case OP_xgetbv:
       emit_xgetbv();
       break;
@@ -1926,8 +2153,13 @@ void Generator::log_disassemble_fragment() {
   }
 }
 
-void remix_apply_quirk(RemixQuirk quirk, void* arg2, void* arg3, void* /*arg4*/, void* /*arg5*/) {
+void remix_apply_quirk(RemixQuirk quirk, void* arg2, void* arg3, void* arg4, void* arg5) {
   AutoSaveRestoreState save_state;
+
+  if (quirk == RemixQuirk::XSAVE_COMPONENT_DATA) {
+    note_trace_cpuid_data_for_component((intptr_t)arg2, (uintptr_t)arg3, (uintptr_t)arg4, (uintptr_t)arg5);
+    return;
+  }
 
   if (quirk == RemixQuirk::ALLOW_RDRAND) {
     Generator::allow_rdrand_start = (app_pc)arg2;

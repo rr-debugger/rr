@@ -374,6 +374,8 @@ public:
   // Unload all remix modules
   void unload_remix();
 
+  bool remix_needs_xsave_emulation() const { return remix_needs_xsave_emulation_; }
+
   virtual BindCPU cpu_binding() const override;
 
   bool has_trace_quirk(TraceReader::TraceQuirks quirk) { return trace_in.quirks() & quirk; }
@@ -470,6 +472,7 @@ private:
   std::shared_ptr<ScopedFd> tracee_output_fd_;
   AddressSpaceUid remix_module_with_modified_ranges_;
   MemoryRange remix_module_range_;
+  bool remix_needs_xsave_emulation_;
   TraceReader trace_in;
   TraceFrame trace_frame;
   ReplayTraceStep current_step;

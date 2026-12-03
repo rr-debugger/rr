@@ -1068,6 +1068,21 @@ vector<CPUIDRecord> all_cpuid_records() {
   return gather_cpuid_records(UINT32_MAX);
 }
 
+bool is_cpu_amd(const std::vector<CPUIDRecord>& records) {
+  const CPUIDRecord* rec = find_cpuid_record(records, CPUID_GETVENDORSTRING, 0);
+  return rec && is_cpu_vendor_amd(rec->out);
+}
+
+bool is_cpu_abm_enabled(const std::vector<CPUIDRecord>& records) {
+  const CPUIDRecord* rec = find_cpuid_record(records, CPUID_INTELFEATURES, 0);
+  return rec && (rec->out.ecx & ABM_FEATURE_FLAG) != 0;
+}
+
+bool is_cpu_bmi1_enabled(const std::vector<CPUIDRecord>& records) {
+  const CPUIDRecord* rec = find_cpuid_record(records, CPUID_GETEXTENDEDFEATURES, 0);
+  return rec && (rec->out.ebx & BMI1_FEATURE_FLAG) != 0;
+}
+
 #ifdef SYS_arch_prctl
 #define RR_ARCH_PRCTL(a, b) syscall(SYS_arch_prctl, a, b)
 #else

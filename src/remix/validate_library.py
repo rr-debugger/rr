@@ -90,6 +90,10 @@ all_libs_xmm_allowed = {
     "instr_replace_reg_resize": True,
     "opnd_replace_reg": True,
     "opnd_replace_reg_resize": True,
+    "correct_single_rcp_rsqrt_stub": True,
+    "correct_packed_rcp_rsqrt_stub": True,
+    "correct_single_vex_rcp_rsqrt_stub": True,
+    "correct_packed_vex_rcp_rsqrt_stub": True,
     "opnd_invert_immed_int": True,
 }
 this_lib_xmm_allowed = {}

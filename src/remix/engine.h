@@ -42,8 +42,13 @@ extern uint8_t singlestep_mode;
 extern bool stop_flag;
 // Generate STOPPED_SYNC_SIGNAL on CPUID executions
 extern bool use_cpuid_faulting;
+extern bool correct_rcp_rsqrt;
+extern bool correct_lzcnt;
+extern bool correct_tzcnt;
+extern bool correct_xsave_region_format;
 extern app_pc stop_pc;
 extern uint64_t tracee_xcr0;
+extern uint8_t rcp_rsqrt_input_operand[16];
 
 extern bool conditional_branch_taken;
 

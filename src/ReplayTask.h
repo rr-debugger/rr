@@ -8,6 +8,7 @@
 
 namespace rr {
 
+struct RemixTestOptions;
 class TraceFrame;
 
 /**
@@ -102,6 +103,7 @@ public:
 
   static void ensure_initialized_remix_module(ReplayTask* rt,
                                               const MemoryRange& module_range,
+                                              RemixTestOptions test_options,
                                               bool account_for_execve);
   static bool next_event_is_execve_exit(ReplayTask* rt);
 

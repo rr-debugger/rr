@@ -38,6 +38,7 @@ class MonitoredSharedMemory;
 class RecordSession;
 class RecordTask;
 class RemixModule;
+struct RemixTestOptions;
 class RemixToolHost;
 class Session;
 class Task;
@@ -885,7 +886,7 @@ public:
   std::shared_ptr<RemixModule> remix_module() { return remix_module_; }
   void load_remix(ReplayTask* t, const MemoryRange& range,
                   const std::string& path, std::shared_ptr<RemixToolHost> host,
-                  intptr_t init_cookie);
+                  intptr_t init_cookie, RemixTestOptions test_options);
   void unload_remix(ReplayTask* t);
 
   /**

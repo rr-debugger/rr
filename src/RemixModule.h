@@ -45,6 +45,14 @@ public:
                              int /*prot*/) {}
 };
 
+struct RemixTestOptions {
+  bool force_emulate_amd : 1;
+  bool force_emulate_no_lzcnt_tzcnt : 1;
+  bool force_emulate_xsave_region_layout_difference : 1;
+};
+
+const RemixTestOptions DEFAULT_TEST_OPTIONS = RemixTestOptions { false, false, false };
+
 /**
  * A RemixModule represents a remix tool loaded into the address space of
  * some tracee process. It exposes an API that runs tracee code with dynamic
@@ -62,7 +70,7 @@ public:
    */
   RemixModule(ReplayTask* t, const MemoryRange& mem, const std::string& path,
               std::shared_ptr<RemixToolHost> host = nullptr,
-              intptr_t init_cookie = 0);
+              intptr_t init_cookie = 0, RemixTestOptions test_options = DEFAULT_TEST_OPTIONS);
 
   /**
    * Clone an existing module (used when cloning a ReplaySession).

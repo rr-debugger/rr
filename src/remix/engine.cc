@@ -37,6 +37,8 @@ extern "C" {
 // cases.
 uint8_t saved_mm_regs[16 * 16] __attribute__((aligned(64)));
 
+uint8_t rcp_rsqrt_input_operand[16] __attribute__((aligned(16)));
+
 struct user_regs_struct remix_registers;
 uint64_t remix_rcb;
 app_pc pending_fip;
@@ -72,6 +74,10 @@ uint8_t singlestep_mode;
 bool match_ignore_gp_regs;
 bool stop_flag;
 bool use_cpuid_faulting;
+bool correct_rcp_rsqrt;
+bool correct_lzcnt;
+bool correct_tzcnt;
+bool correct_xsave_region_layout;
 bool breakpoint_flag;
 bool sync_signal_flag;
 
@@ -134,6 +140,22 @@ void engine_init(void* nz_start, size_t nz_size, uint32_t flags,
   }
 
   ::use_cpuid_faulting = (flags & REMIX_INIT_CPUID_FAULTING) != 0;
+  ::correct_rcp_rsqrt = (flags & REMIX_INIT_CORRECT_RCP_RSQRT) != 0;
+  if (::correct_rcp_rsqrt) {
+    remix_log(REMIX_LOG, "RCP/RSQRT correction enabled");
+  }
+  ::correct_lzcnt = (flags & REMIX_INIT_CORRECT_LZCNT) != 0;
+  if (::correct_lzcnt) {
+    remix_log(REMIX_LOG, "LZCNT correction enabled");
+  }
+  ::correct_tzcnt = (flags & REMIX_INIT_CORRECT_TZCNT) != 0;
+  if (::correct_tzcnt) {
+    remix_log(REMIX_LOG, "TZCNT correction enabled");
+  }
+  ::correct_xsave_region_layout = (flags & REMIX_INIT_CORRECT_XSAVE_REGION_LAYOUT) != 0;
+  if (::correct_xsave_region_layout) {
+    remix_log(REMIX_LOG, "XSAVE region layout correction enabled");
+  }
   ::tracee_xcr0 = tracee_xcr0;
   Translation::init();
   saved_invalid_fragments = new Vector<SavedInvalidFragment>();
@@ -177,31 +199,136 @@ void flush_pending_fip() {
   pending_fip = nullptr;
 }
 
+// MPX was removed from later Intel processors. Even though remix doesn't support
+// actually using MPX, its presence or absence is visible in XCOMP_BV after XSAVEC
+// if the RBFM contained the right bits. Fix things up here to avoid a divergence.
+void maybe_correct_xsavec_xcomp_bv_for_mpx(void* tracee_xsave_region) {
+  uint64_t requested = rbfm();
+  uint64_t requested_mpx_features = requested & XINUSE_MPX;
+  if (!requested_mpx_features) {
+    return;
+  }
+
+  uint64_t present_mpx_features = tracee_xcr0 & requested_mpx_features;
+  uint64_t host_mpx_features = host_xcr0 & requested_mpx_features;
+  if (present_mpx_features == host_mpx_features) {
+    return;
+  }
+
+  uint64_t* tracee_xcomp_bv = (uint64_t*)((char*)tracee_xsave_region + 512) + 1;
+  *tracee_xcomp_bv &= ~requested_mpx_features;
+  *tracee_xcomp_bv |= present_mpx_features;
+}
+
+struct AutoRestorePreviousXcompBv {
+  ~AutoRestorePreviousXcompBv() {
+    if (xcomp_bv_address) {
+      *xcomp_bv_address = xcomp_bv_value;
+    }
+  }
+  uint64_t* xcomp_bv_address;
+  uint64_t xcomp_bv_value;
+};
+
+// Likewise, we may need to remove bits from XCOMP_BV for an XRSTOR. Take care
+// not to let that be visible to the tracee.
+AutoRestorePreviousXcompBv maybe_correct_xrstor_xcomp_bv_for_mpx(void* host_xsave_region) {
+  AutoRestorePreviousXcompBv restore = { 0, 0 };
+
+  uint64_t present_mpx_features = tracee_xcr0 & XINUSE_MPX;
+  uint64_t host_mpx_features = host_xcr0 & XINUSE_MPX;
+  if (present_mpx_features == host_mpx_features) {
+    return restore;
+  }
+
+  uint64_t* host_xcomp_bv = (uint64_t*)((char*)host_xsave_region + 512) + 1;
+  if (!(*host_xcomp_bv & (1UL << 63))) {
+    // Not compressed.
+    return restore;
+  }
+
+  restore.xcomp_bv_address = host_xcomp_bv;
+  restore.xcomp_bv_value = *host_xcomp_bv;
+  *host_xcomp_bv &= ~XINUSE_MPX;
+  *host_xcomp_bv |= host_mpx_features;
+  return restore;
+}
+
 void handle_xsave(int opcode, void* tracee_xsave_region) {
+  static uint8_t scratch_xsave_region[XSAVE_REGION_MAXIMUM_SIZE] __attribute__ ((aligned (64)));
+
   // Unpack EDX:EAX
   uint64_t requested = rbfm();
   uint32_t eax = requested;
   uint32_t edx = requested >> 32;
 
+  if (!correct_xsave_region_layout) {
+    switch (opcode) {
+      case OP_xsavec32:
+        asm volatile("xsavec (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+        maybe_correct_xsavec_xcomp_bv_for_mpx(tracee_xsave_region);
+        break;
+      case OP_xsavec64:
+        asm volatile("xsavec64 (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+        maybe_correct_xsavec_xcomp_bv_for_mpx(tracee_xsave_region);
+        break;
+      case OP_xsave32:
+        asm volatile("xsave (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+        break;
+      case OP_xsave64:
+        asm volatile("xsave64 (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+        break;
+      case OP_xrstor32: {
+        auto _restore = maybe_correct_xrstor_xcomp_bv_for_mpx(tracee_xsave_region);
+        asm volatile("xrstor (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+        break;
+      }
+      case OP_xrstor64: {
+        auto _restore = maybe_correct_xrstor_xcomp_bv_for_mpx(tracee_xsave_region);
+        asm volatile("xrstor64 (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+        break;
+      }
+      default:
+        remix_abort("Unexpected opcode %d", opcode);
+    }
+    return;
+  }
+
   switch (opcode) {
     case OP_xsavec32:
-      asm volatile("xsavec (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+      memcpy_no_simd(scratch_xsave_region, tracee_xsave_region, 576);
+      asm volatile("xsavec (%0)" : : "r"(scratch_xsave_region), "a"(eax), "d"(edx) : "memory");
+      convert_host_trace_xsave_region(opcode, (char*)scratch_xsave_region, (char*)tracee_xsave_region);
+      maybe_correct_xsavec_xcomp_bv_for_mpx(tracee_xsave_region);
       break;
     case OP_xsavec64:
-      asm volatile("xsavec64 (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+      memcpy_no_simd(scratch_xsave_region, tracee_xsave_region, 576);
+      asm volatile("xsavec64 (%0)" : : "r"(scratch_xsave_region), "a"(eax), "d"(edx) : "memory");
+      convert_host_trace_xsave_region(opcode, (char*)scratch_xsave_region, (char*)tracee_xsave_region);
+      maybe_correct_xsavec_xcomp_bv_for_mpx(tracee_xsave_region);
       break;
     case OP_xsave32:
-      asm volatile("xsave (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+      memcpy_no_simd(scratch_xsave_region, tracee_xsave_region, 576);
+      asm volatile("xsave (%0)" : : "r"(scratch_xsave_region), "a"(eax), "d"(edx) : "memory");
+      convert_host_trace_xsave_region(opcode, (char*)scratch_xsave_region, (char*)tracee_xsave_region);
       break;
     case OP_xsave64:
-      asm volatile("xsave64 (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+      memcpy_no_simd(scratch_xsave_region, tracee_xsave_region, 576);
+      asm volatile("xsave64 (%0)" : : "r"(scratch_xsave_region), "a"(eax), "d"(edx) : "memory");
+      convert_host_trace_xsave_region(opcode, (char*)scratch_xsave_region, (char*)tracee_xsave_region);
       break;
-    case OP_xrstor32:
-      asm volatile("xrstor (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+    case OP_xrstor32: {
+      convert_host_trace_xsave_region(opcode, (char*)tracee_xsave_region, (char*)scratch_xsave_region);
+      auto _restore = maybe_correct_xrstor_xcomp_bv_for_mpx(scratch_xsave_region);
+      asm volatile("xrstor (%0)" : : "r"(scratch_xsave_region), "a"(eax), "d"(edx) : "memory");
       break;
-    case OP_xrstor64:
-      asm volatile("xrstor64 (%0)" : : "r"(tracee_xsave_region), "a"(eax), "d"(edx) : "memory");
+    }
+    case OP_xrstor64: {
+      convert_host_trace_xsave_region(opcode, (char*)tracee_xsave_region, (char*)scratch_xsave_region);
+      auto _restore = maybe_correct_xrstor_xcomp_bv_for_mpx(scratch_xsave_region);
+      asm volatile("xrstor64 (%0)" : : "r"(scratch_xsave_region), "a"(eax), "d"(edx) : "memory");
       break;
+    }
     default:
       remix_abort("Unexpected opcode %d", opcode);
   }

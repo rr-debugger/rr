@@ -998,6 +998,16 @@ endif()
 if(remix)
   find_package(DynamoRIO REQUIRED)
 
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/zen_tables.cc"
+                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/src/remix/generate_zen_tables.py"
+                             "${CMAKE_CURRENT_BINARY_DIR}/zen_tables.cc"
+                     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/remix/generate_zen_tables.py"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/src/remix/zen_rsqrt_deltas.zstd"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/src/remix/zen_rcp_deltas.zstd")
+  set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/zen_tables.cc"
+                              PROPERTIES GENERATED true)
+  add_custom_target(generate_zen_tables DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/zen_tables.cc")
+
   set(REMIX_SOURCES
     src/remix/engine.cc
     src/remix/fragment_stubs.S
@@ -1008,9 +1018,11 @@ if(remix)
     src/remix/remix_util.cc
     src/remix/Translation.cc
     src/remix/xsave_utils.cc
+    ${CMAKE_CURRENT_BINARY_DIR}/zen_tables.cc
     third-party/dlmalloc/malloc.c
     third-party/snprintf/snprintf.c
   )
+  set(REMIX_DEPENDENCIES generate_zen_tables)
   # Avoid using AVX etc in remix code
   set(REMIX_ISA_FLAGS "-march=x86-64 -mno-sse2 -mno-avx")
   # We disable builtin "printf" because that sometimes gets optimized to
@@ -1038,6 +1050,7 @@ if(remix)
     # REMIX_FLAGS.
     target_include_directories(rrremix_${tool} PRIVATE ${DynamoRIO_INCLUDE_DIRS})
     target_link_libraries(rrremix_${tool} drdecode drmemfuncs)
+    add_dependencies(rrremix_${tool} ${REMIX_DEPENDENCIES})
     set_target_properties(rrremix_${tool} PROPERTIES LINK_FLAGS "-nostdlib -Wl,-Bsymbolic ${LINKER_FLAGS}")
     add_custom_command(TARGET rrremix_${tool} POST_BUILD
                        COMMAND python3 ARGS ${CMAKE_SOURCE_DIR}/src/remix/validate_library.py $<TARGET_FILE:rrremix_${tool}>
