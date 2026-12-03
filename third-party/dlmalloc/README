@@ -1,0 +1,7 @@
+malloc.c is dlmalloc version 2.8.6 by Doug Lea, taken verbatim from
+https://gee.cs.oswego.edu/pub/misc/malloc-2.8.6.c
+
+It is used by remix's self-contained runtime.
+
+It has been released to the public domain, as explained at
+http://creativecommons.org/publicdomain/zero/1.0/
