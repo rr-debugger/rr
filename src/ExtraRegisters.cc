@@ -540,10 +540,11 @@ static void print_reg(const ExtraRegisters& r, GdbServerRegister low,
 
 static void print_regs(const ExtraRegisters& r, GdbServerRegister low,
                        GdbServerRegister higher, GdbServerRegister highest,
-                       int num_regs, const char* name_base, FILE* f) {
+                       int num_regs, const char* name_base, FILE* f,
+                       int first_index = 0) {
   for (int i = 0; i < num_regs; ++i) {
     char buf[80];
-    sprintf(buf, "%s%d", name_base, i);
+    sprintf(buf, "%s%d", name_base, first_index + i);
     print_reg(r, (GdbServerRegister)(low + i),
               higher == GdbServerRegister(0) ? higher : (GdbServerRegister)(higher + i),
               highest == GdbServerRegister(0) ? highest : (GdbServerRegister)(highest + i),
@@ -565,7 +566,13 @@ void ExtraRegisters::print_register_file_compact(FILE* f) const {
       print_regs(*this, DREG_64_ST0, GdbServerRegister(0), GdbServerRegister(0), 8, "st", f);
       fputc(' ', f);
       print_regs(*this, DREG_64_XMM0, DREG_64_YMM0H, DREG_64_ZMM0H, 16, "zmm", f);
-      print_regs(*this, DREG_64_XMM16, DREG_64_YMM16H, DREG_64_ZMM16H, 16, "zmm16+", f);
+      if (format_ == XSAVE &&
+          (xsave_native_layout().supported_feature_bits &
+           (1 << AVX_ZMM_HI16_FEATURE_BIT))) {
+        fputc(' ', f);
+        print_regs(*this, DREG_64_XMM16, DREG_64_YMM16H, DREG_64_ZMM16H, 16,
+                   "zmm", f, 16);
+      }
       break;
     case aarch64:
       DEBUG_ASSERT(format_ == AARCH64_FPR);
@@ -919,7 +926,8 @@ static void compare_regs(const ExtraRegisters& reg1,
                          GdbServerRegister higher,
                          GdbServerRegister highest,
                          int num_regs, const char* name_base,
-                         Registers::Comparison& result) {
+                         Registers::Comparison& result,
+                         int first_index = 0) {
   for (int i = 0; i < num_regs; ++i) {
     GdbServerRegister this_low = (GdbServerRegister)(low + i);
     GdbServerRegister this_higher = higher == GdbServerRegister(0) ? higher : (GdbServerRegister)(higher + i);
@@ -937,7 +945,7 @@ static void compare_regs(const ExtraRegisters& reg1,
     ++result.mismatch_count;
     if (result.store_mismatches) {
       char regname[80];
-      sprintf(regname, "%s%d", name_base, i);
+      sprintf(regname, "%s%d", name_base, first_index + i);
       result.mismatches.push_back({regname, reg_to_string(reg1, this_low, this_higher, this_highest),
           reg_to_string(reg2, this_low, this_higher, this_highest)});
     }
@@ -976,10 +984,10 @@ void ExtraRegisters::compare_internal(const ExtraRegisters& reg2,
     case x86_64:
       compare_regs(*this, reg2, DREG_64_ST0, NOT_PRESENT, NOT_PRESENT, 8, "st", result);
       compare_regs(*this, reg2, DREG_64_XMM0, avx_present ? DREG_64_YMM0H : NOT_PRESENT,
-          avx512_present ? DREG_ZMM0H : NOT_PRESENT, 16, "zmm", result);
+          avx512_present ? DREG_64_ZMM0H : NOT_PRESENT, 16, "zmm", result);
       if (avx512_hiregs_present) {
         compare_regs(*this, reg2, DREG_64_XMM16, DREG_64_YMM16H,
-            avx512_present ? DREG_64_ZMM16H : NOT_PRESENT, 16, "zmm16+", result);
+            avx512_present ? DREG_64_ZMM16H : NOT_PRESENT, 16, "zmm", result, 16);
       }
       break;
     case aarch64:

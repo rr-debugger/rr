@@ -216,7 +216,7 @@ void print_trace_fields(ReplayTask* t, FrameTime event, uint64_t instruction_cou
         break;
       }
       case TRACE_XMM_REG: {
-        uint8_t value[16];
+        uint8_t value[16] = {};
         bool defined;
         switch (t->arch()) {
           case x86:
@@ -244,7 +244,7 @@ void print_trace_fields(ReplayTask* t, FrameTime event, uint64_t instruction_cou
         break;
       }
       case TRACE_YMM_REG: {
-        uint8_t value[32];
+        uint8_t value[32] = {};
         bool defined;
         switch (t->arch()) {
           case x86:
@@ -278,7 +278,7 @@ void print_trace_fields(ReplayTask* t, FrameTime event, uint64_t instruction_cou
         break;
       }
       case TRACE_ZMM_REG: {
-        uint8_t value[64];
+        uint8_t value[64] = {};
         bool defined;
         switch (t->arch()) {
           case x86:
@@ -351,7 +351,7 @@ void print_trace_fields(ReplayTask* t, FrameTime event, uint64_t instruction_cou
         break;
       }
       case TRACE_X87_REG: {
-        uint8_t value[10];
+        uint8_t value[10] = {};
         bool defined;
         switch (t->arch()) {
           case x86:
@@ -379,7 +379,7 @@ void print_trace_fields(ReplayTask* t, FrameTime event, uint64_t instruction_cou
         break;
       }
       case TRACE_X87_STATUS: {
-        uint8_t value[2];
+        uint8_t value[2] = {};
         bool defined;
         switch (t->arch()) {
           case x86:
