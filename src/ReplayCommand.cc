@@ -388,7 +388,7 @@ static void serve_replay_no_debugger(const string& trace_dir,
   while (true) {
     RunCommand cmd = RUN_CONTINUE;
     if (flags.singlestep_to_event > 0 &&
-        replay_session->trace_reader().time() >= flags.singlestep_to_event) {
+        replay_session->trace_reader().time() == flags.singlestep_to_event) {
       cmd = RUN_SINGLESTEP;
       fputs("Stepping from: ", stderr);
       ReplayTask* t = replay_session->current_task()->as_replay();
