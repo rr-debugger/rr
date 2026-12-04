@@ -826,6 +826,17 @@ KernelMapping AddressSpace::map(Task* t, remote_ptr<void> addr,
   LOG(debug) << "mmap(" << addr << ", " << num_bytes << ", " << HEX(prot)
              << ", " << HEX(flags) << ", " << HEX(offset_bytes) << ")";
   num_bytes = ceil_page_size(num_bytes);
+
+  // Hack around https://bugreports.qt.io/browse/QTBUG-91071
+  if (prot & PROT_EXEC && string::npos != fsname.find("libQt5Core.so") && remix_module_) {
+    auto start = addr.as_int();
+    auto end = start + num_bytes;
+    LOG(error) << "Allowing use of rdrand in range " << HEX(start) << ".." << HEX(end);
+    remix_module_->notify_remix_apply_quirk(static_cast<ReplayTask*>(t),
+                                            RemixQuirk::ALLOW_RDRAND,
+                                            start, end);
+  }
+
   KernelMapping m(addr, addr + num_bytes, fsname, device, inode, prot, flags,
                   offset_bytes);
   if (!num_bytes) {
