@@ -23,7 +23,6 @@
 #include "DebuggerExtensionCommandHandler.h"
 #include "GdbServerExpression.h"
 #include "GdbServerRegister.h"
-#include "RemixModule.h"
 #include "ReplaySession.h"
 #include "ReplayTask.h"
 #include "ScopedFd.h"
