@@ -74,7 +74,8 @@ GdbServerConnection::GdbServerConnection(ThreadGroupUid tguid,
       hwbreak_supported_(false),
       swbreak_supported_(false),
       list_threads_in_stop_reply_(false),
-      target_description_(std::move(target_description)) {
+      target_description_(std::move(target_description)),
+      expecting_phantom_continue_(false) {
 #ifndef REVERSE_EXECUTION
   features_.reverse_execution = false;
 #endif
@@ -1058,6 +1059,14 @@ bool GdbServerConnection::process_vpacket(char* payload) {
   name = payload;
 
   if (!strcmp("Cont", name)) {
+    if (expecting_phantom_continue_) {
+      // Process this as a normal resume request, but with an interrupt
+      // already pending, so that we stop again right away without executing
+      // anything. That gives the debugger a stop to refresh its state from.
+      expecting_phantom_continue_ = false;
+      LOG(debug) << "Interpreting vCont as phantom continue";
+      interrupt_deferred_ = true;
+    }
     vector<GdbContAction> actions;
     bool has_default_action = false;
     GdbContAction default_action;

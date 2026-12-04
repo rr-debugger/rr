@@ -27,7 +27,7 @@ static void print_python_string_array(ostream& out, const std::vector<std::strin
 }
 
 static void gdb_macro_binding(ostream& out, const DebuggerExtensionCommand& cmd) {
-  out << "python RRCmd('" << cmd.name() << "', ";
+  out << "python " << cmd.macro_name() << "('" << cmd.name() << "', ";
   print_python_string_array(out, cmd.auto_args());
   out << ")\n";
   if (!cmd.docs().empty()) {
@@ -132,6 +132,15 @@ class RRCmd(gdb.Command):
         response = hex_unescape(rv_match.group(1))
         if response != '\n':
             gdb.write(response)
+
+class RRRefreshCmd(RRCmd):
+    def __init__(self, name, auto_args):
+        RRCmd.__init__(self, name, auto_args)
+
+    def invoke(self, arg, from_tty):
+        args = gdb.string_to_argv(arg)
+        self.rr_cmd(args)
+        gdb.execute("continue", to_string=True)
 
 def history_push(p):
     # ensure any output (e.g. produced by breakpoint commands running during our
