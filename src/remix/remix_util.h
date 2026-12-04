@@ -41,6 +41,14 @@ inline uint8_t* ceil_page_size(void* pc) {
  * These regions can't overlap. */
 void memcpy_from_app(uint8_t* dest, uint8_t* app_src, size_t size);
 
+/* Like memcpy, but ensures app_dest is writeable by mprotecting if necessary.
+ * These regions can't overlap. */
+void memcpy_to_app(uint8_t* app_dest, uint8_t* src, size_t size);
+
+/* Swaps app bytes with p. mprotects app area if necessary. These regions
+ * can't overlap. */
+void swap_app_bytes(uint8_t* app, uint8_t* p, size_t size);
+
 extern "C" {
 #endif
 

@@ -58,6 +58,10 @@ intptr_t remix_init(RemixAddressSpaceUid* uid, void* free_start, void* free_end,
   engine_init(start, nearzone_size, flags, tracee_xcr0);
   tool_hooks = tool_init(&init_cookie);
 
+  if (tool_hooks->needs_notify_will_write_range()) {
+    remix_module_flags |= MODULE_NEEDS_NOTIFY_WILL_WRITE_RANGE;
+  }
+
   xsave_init();
 
   return init_cookie;

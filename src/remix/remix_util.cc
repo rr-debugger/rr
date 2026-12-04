@@ -127,4 +127,60 @@ void memcpy_from_app(uint8_t* dest, uint8_t* app_src, size_t size) {
   }
 }
 
+void memcpy_to_app(uint8_t* app_dest, uint8_t* src, size_t size) {
+  // This could be optimized to coalesce mprotect operations
+  while (size > 0) {
+    uint8_t* app_dest_page = floor_page_size(app_dest);
+    size_t len = min<size_t>(size, PAGE_SIZE - (app_dest - app_dest_page));
+    int prot = Translation::get_hw_prot((app_pc)app_dest_page);
+    if (!(prot & PROT_WRITE)) {
+      int ret = mprotect(app_dest_page, PAGE_SIZE, prot | PROT_WRITE);
+      remix_assert(ret == 0);
+    }
+    memcpy(app_dest, src, len);
+    if (!(prot & PROT_WRITE)) {
+      int ret = mprotect(app_dest_page, PAGE_SIZE, prot);
+      remix_assert(ret == 0);
+    }
+    app_dest += len;
+    src += len;
+    size -= len;
+  }
+}
+
+// These regions can't overlap
+static void swap_bytes(uint8_t* p1, uint8_t* p2, size_t size) {
+  char buf[1024];
+  while (size > 0) {
+    size_t len = min<size_t>(1024, size);
+    memcpy(buf, p1, len);
+    memcpy(p1, p2, len);
+    memcpy(p2, buf, len);
+    p1 += len;
+    p2 += len;
+    size -= len;
+  }
+}
+
+void swap_app_bytes(uint8_t* app, uint8_t* p, size_t size) {
+  // This could be optimized to coalesce mprotect operations
+  while (size > 0) {
+    uint8_t* app_page = floor_page_size(app);
+    size_t len = min<size_t>(size, PAGE_SIZE - (app - app_page));
+    int prot = Translation::get_hw_prot((app_pc)app_page);
+    if ((prot & (PROT_READ | PROT_WRITE)) != (PROT_READ | PROT_WRITE)) {
+      int ret = mprotect(app_page, PAGE_SIZE, prot | PROT_READ | PROT_WRITE);
+      remix_assert(ret == 0);
+    }
+    swap_bytes(app, p, len);
+    if ((prot & (PROT_READ | PROT_WRITE)) != (PROT_READ | PROT_WRITE)) {
+      int ret = mprotect(app_page, PAGE_SIZE, prot);
+      remix_assert(ret == 0);
+    }
+    app += len;
+    p += len;
+    size -= len;
+  }
+}
+
 REMIX_TARGET_END

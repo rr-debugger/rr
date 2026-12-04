@@ -1353,6 +1353,24 @@ bool AddressSpace::notify_watchpoint_fired(uintptr_t debug_status,
   return triggered;
 }
 
+static const int remix_ignore_flags =
+  Task::IS_AUTO_REMOTE_MEMORY |
+  Task::IS_INITIAL_DATA_FOR_MAPPING;
+
+void AddressSpace::notify_will_write(Task* t, remote_ptr<void> addr,
+                                     size_t num_bytes, uint32_t flags) {
+  // Don't notify remix modules of writes that are adding or removing a
+  // breakpoint. Remix execution normally doesn't require real breakpoints.
+  // However, in some rare cases (prepare_clone) we need to call
+  // Task::finish_emulated_syscall to get out of the kernel syscall-stop and
+  // into a signal-stop, which requires setting a breakpoint in some cases.
+  if (remix_module_ && !(flags & remix_ignore_flags) &&
+      !(flags & Task::IS_BREAKPOINT_RELATED)) {
+    remix_module_->notify_will_write(static_cast<ReplayTask*>(t),
+                                     MemoryRange(addr, num_bytes));
+  }
+}
+
 void AddressSpace::notify_written(Task* t, remote_ptr<void> addr,
                                   size_t num_bytes, uint32_t flags) {
   if (!(flags & Task::IS_BREAKPOINT_RELATED)) {
@@ -1364,7 +1382,7 @@ void AddressSpace::notify_written(Task* t, remote_ptr<void> addr,
   // However, in some rare cases (prepare_clone) we need to call
   // Task::finish_emulated_syscall to get out of the kernel syscall-stop and
   // into a signal-stop, which requires setting a breakpoint in some cases.
-  if (remix_module_) {
+  if (remix_module_ && !(flags & remix_ignore_flags)) {
     if (flags & Task::IS_BREAKPOINT_RELATED) {
       remix_module_->notify_breakpoint_changed(static_cast<ReplayTask*>(t),
                                                MemoryRange(addr, num_bytes));
@@ -1507,6 +1525,16 @@ void AddressSpace::add_range_where_mapped(set<MemoryRange>& ranges,
   }
   if (start != end) {
     add_range(ranges, MemoryRange(start, end));
+  }
+}
+
+void AddressSpace::will_advise(Task* t, remote_ptr<void> addr,
+                               ssize_t num_bytes, int advice) {
+  num_bytes = ceil_page_size(num_bytes);
+
+  if (remix_module_) {
+    remix_module_->notify_will_madvise(static_cast<ReplayTask*>(t),
+                                       MemoryRange(addr, num_bytes), advice);
   }
 }
 

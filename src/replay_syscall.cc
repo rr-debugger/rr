@@ -369,8 +369,25 @@ static void restore_mapped_region(ReplayTask* t, AutoRemoteSyscalls& remote,
       remote.infallible_mmap_syscall_if_alive(km.start(), km.size(), km.prot(),
                                               (flags & ~MAP_GROWSDOWN) | MAP_FIXED, -1,
                                               0);
-      // The data, if any, will be written back by
-      // ReplayTask::apply_all_data_records_from_trace
+      if (data.source == TraceReader::SOURCE_TRACE) {
+        while (true) {
+          TraceReader::RawData buf;
+          bool ok = t->trace_reader().read_raw_data_for_frame(buf);
+          ASSERT(t, ok);
+          // Our mapping records may be preceded by one or more writes
+          // to another task (the uniform-fd-table flag).
+          if (buf.rec_tid == t->rec_tid) {
+            ASSERT(t, km.start() == buf.addr) << "Mapping at " << km.start()
+              << " got data at " << buf.addr;
+            t->write_bytes_helper(buf.addr, buf.data.size(), buf.data.data(),
+                                  nullptr, Task::IS_INITIAL_DATA_FOR_MAPPING);
+            break;
+          } else {
+            // This actually writes to another task.
+            t->write_data_record_from_trace(buf);
+          }
+        }
+      }
       break;
     default:
       ASSERT(t, false) << "Unknown data source";
@@ -529,7 +546,25 @@ static void process_execve(ReplayTask* t, const TraceFrame& trace_frame,
 
   // Apply final data records --- fixing up the last page in each data segment
   // for zeroing applied by the kernel, and applying monkeypatches.
-  t->apply_all_data_records_from_trace();
+  TraceReader::RawData raw;
+  t->clear_post_exec_writes();
+  while (t->trace_reader().read_raw_data_for_frame(raw)) {
+    if (!raw.addr.is_null() && raw.data.size() > 0) {
+      // Some records may be for other tasks, e.g. a vfork parent whose
+      // address space we were sharing until the exec.
+      auto target = t->session().find_task(raw.rec_tid);
+      ASSERT(t, target) << "Can't find task " << raw.rec_tid;
+      target->write_bytes_helper(raw.addr, raw.data.size(), raw.data.data());
+      target->vm()->maybe_update_breakpoints(target, raw.addr.cast<uint8_t>(),
+                                             raw.data.size());
+      if (target->vm() == t->vm()) {
+        // Save writes so we can notify a remix module that wants to see all
+        // writes. (We can't load it any earlier.) Writes to other address
+        // spaces were already notified to their modules by write_bytes_helper.
+        t->append_post_exec_write(raw);
+      }
+    }
+  }
 
   // Now it's safe to save the auxv data
   t->vm()->save_auxv(t);
@@ -603,7 +638,7 @@ static void write_mapped_data(ReplayTask* t,
     // Note that this gets called for remaps and shared maps that refer to the same pages
     // as previous maps and so the data we're recording might not be the initial data
     // for those pages, but it is the inital data *for this mapping*.
-    t->apply_data_record_from_trace();
+    t->apply_data_record_from_trace(Task::IS_INITIAL_DATA_FOR_MAPPING);
     break;
   }
   case TraceReader::SOURCE_FILE: {
@@ -622,7 +657,9 @@ static void write_mapped_data(ReplayTask* t,
       if (ret == 0) {
         break;
       }
-      t->write_bytes_helper(rec_addr, ret, buf.data());
+      t->write_bytes_helper(rec_addr, ret, buf.data(), nullptr,
+                            Task::IS_INITIAL_DATA_FOR_MAPPING);
+      t->vm()->maybe_update_breakpoints(t, rec_addr.cast<uint8_t>(), ret);
       rec_addr += ret;
       size -= ret;
     }
@@ -990,6 +1027,9 @@ static void process_shmdt(ReplayTask* t, const TraceFrame& trace_frame,
 // executed by the tracee.
 static bool process_madvise(ReplayTask* t, const TraceFrame& trace_frame,
                             int advice, int result) {
+  remote_ptr<void> addr = t->regs().arg1();
+  size_t num_bytes = t->regs().arg2();
+  t->vm()->will_advise(t, addr, num_bytes, advice);
   switch (advice) {
     case MADV_DONTNEED:
     case MADV_REMOVE:

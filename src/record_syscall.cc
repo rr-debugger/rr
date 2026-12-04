@@ -5738,8 +5738,13 @@ static Switchable rec_prepare_syscall_arch(RecordTask* t,
       return PREVENT_SWITCH;
     }
 
-    case Arch::madvise:
-      switch ((int)regs.arg3()) {
+    case Arch::madvise: {
+      remote_ptr<void> addr = regs.arg1();
+      size_t num_bytes = regs.arg2();
+      int advice = regs.arg3();
+      t->vm()->will_advise(t, addr, num_bytes, advice);
+
+      switch (advice) {
         case MADV_NORMAL:
         case MADV_RANDOM:
         case MADV_SEQUENTIAL:
@@ -5782,6 +5787,7 @@ static Switchable rec_prepare_syscall_arch(RecordTask* t,
           break;
       }
       return PREVENT_SWITCH;
+    }
 
     case Arch::personality: {
       int p = regs.arg1();

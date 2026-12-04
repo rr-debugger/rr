@@ -29,6 +29,11 @@ namespace rr {
  */
 static const ssize_t stack_size = 1024 * 1024;
 
+/**
+ * Allocate 128MB of memory for our "before-write" buffer.
+ */
+static const ssize_t saved_before_write_size = 128 * 1024 * 1024;
+
 void RemixModule::unload(ReplayTask* t) {
   flush_modified_ranges(t);
   remote_code_ptr unload_fn = find_code_symbol("remix_will_unload");
@@ -57,6 +62,13 @@ void RemixModule::map_segments(ReplayTask* t, const string& file_name,
   t->vm()->map(t, stack_start + page_size(), stack_size - page_size(),
                PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS,
                0, string(), KernelMapping::NO_DEVICE, KernelMapping::NO_INODE);
+
+  ASSERT(t, stack_start - mem_base > saved_before_write_size)
+      << "OOM allocating saved_before_write";
+  saved_before_write_start = stack_start - saved_before_write_size;
+  remote.infallible_mmap_syscall_if_alive(
+      saved_before_write_start, saved_before_write_size - page_size(),
+      PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS, -1, 0);
 
   AutoRestoreMem mem(remote, file_name.c_str());
   int fd = remote.infallible_syscall(syscall_number_for_open(remote.arch()),
@@ -219,6 +231,8 @@ RemixModule::RemixModule(ReplayTask* t, const MemoryRange& mem,
     : host(std::move(host)),
       mem_base(mem.start()),
       mem_end(mem.end()),
+      last_saved_before_write_data(0),
+      last_saved_before_write_data_len(0),
       last_stop_reason(STOPPED_NULL),
       need_to_call_did_fork_child(false),
       in_call(false) {
@@ -343,7 +357,7 @@ RemixModule::RemixModule(ReplayTask* t, const MemoryRange& mem,
   }
 
   for (const auto& m : t->vm()->maps()) {
-    modified_ranges.push_back({ m.map.start().as_int(), m.map.end().as_int(),
+    modified_ranges.push_back({ m.map.start().as_int(), m.map.end().as_int(), 0,
                                 t->trace_reader().time(), m.map.prot(),
                                 MEM_MAP });
     if (this->host) {
@@ -358,6 +372,7 @@ RemixModule::RemixModule(const RemixModule& other)
     : host(other.host),
       mem_base(other.mem_base),
       module_end(other.module_end),
+      saved_before_write_start(other.saved_before_write_start),
       stack_start(other.stack_start),
       mem_end(other.mem_end),
       symbols(other.symbols),
@@ -373,6 +388,10 @@ RemixModule::RemixModule(const RemixModule& other)
       remix_crash_handler(other.remix_crash_handler),
       remix_enable_stack_extension(other.remix_enable_stack_extension),
       modified_ranges(other.modified_ranges),
+      saved_before_write_data(other.saved_before_write_data),
+      last_saved_before_write_source(other.last_saved_before_write_source),
+      last_saved_before_write_data(other.last_saved_before_write_data),
+      last_saved_before_write_data_len(other.last_saved_before_write_data_len),
       module_flags(other.module_flags),
       init_cookie(other.init_cookie),
       last_stop_reason(other.last_stop_reason),
@@ -483,9 +502,12 @@ StopReason RemixModule::execute_helper(ReplayTask* t, uint32_t flags,
     // has been subject to an unmap.
     flush_modified_ranges(t);
     host->will_change_state(t, this);
-  } else if (modified_ranges.size() > 1000) {
+  } else if (modified_ranges.size() > 1000 ||
+             saved_before_write_data.size() > saved_before_write_size - page_size()) {
     // Avoid stack overflow below
     flush_modified_ranges(t);
+  } else {
+    apply_saved_before_write_data(t, modified_ranges);
   }
 
   t->maybe_restart_syscall();
@@ -512,6 +534,7 @@ StopReason RemixModule::execute_helper(ReplayTask* t, uint32_t flags,
       t, execute_fn, flags, modified_ranges, modified_ranges.size(), t->rec_tid,
       t->tuid().serial(), t->trace_reader().time());
   modified_ranges.clear();
+  saved_before_write_data.clear();
 
   t->read_bytes_helper(remix_registers, raw_reg.size(), raw_reg.data());
   r = t->regs();
@@ -877,8 +900,26 @@ static bool sort_writes_to_end(const ModifiedRangeAndProt& p1, const ModifiedRan
   return p1.change_type != MEM_WRITE && p2.change_type == MEM_WRITE;
 }
 
+const int HAS_DATA_OFFSET = 1;
+
+void RemixModule::apply_saved_before_write_data(ReplayTask* t, vector<ModifiedRangeAndProt>& v) {
+  remote_ptr<void> saved = saved_before_write_start;
+  for (auto& m : v) {
+    if (m.saved_before_write_data) {
+      size_t len = m.end - m.start;
+      t->write_bytes_helper(saved, len,
+        saved_before_write_data.data() + m.saved_before_write_data - HAS_DATA_OFFSET);
+      // Change the meaning of the field from "index within saved_before_write_data"
+      // to "pointer value"
+      m.saved_before_write_data = saved.as_int();
+      saved += len;
+    }
+  }
+}
+
 void RemixModule::send_modified_ranges_notifications(ReplayTask* t, remote_code_ptr notify_fn,
                                                      vector<ModifiedRangeAndProt>& v) {
+  apply_saved_before_write_data(t, v);
   call(t, notify_fn, v, v.size());
   v.clear();
 }
@@ -890,20 +931,47 @@ void RemixModule::flush_modified_ranges(ReplayTask* t) {
   if (notify_fn) {
     // Must be stable to preserve operation ordering
     stable_sort(modified_ranges.begin(), modified_ranges.end(), sort_writes_to_end);
+    // Now coalesce notifications when possible.
     // Split notifications into chunks to avoid stack overflow.
     vector<ModifiedRangeAndProt> tmp;
+    size_t total_saved_before_writes_len = 0;
+    size_t saved_before_write_avail = saved_before_write_size - page_size();
     for (size_t i = 0; i < modified_ranges.size(); ++i) {
-      tmp.push_back(modified_ranges[i]);
-      if (i + 1 == modified_ranges.size() || tmp.size() >= 1000) {
+      auto& m = modified_ranges[i];
+      size_t saved_data_size = m.saved_before_write_data ? m.end - m.start : 0;
+      if (i + 1 < modified_ranges.size() && tmp.size() < 1000 &&
+          total_saved_before_writes_len + saved_data_size <= saved_before_write_avail) {
+        tmp.push_back(m);
+        total_saved_before_writes_len += saved_data_size;
+        continue;
+      }
+      if (total_saved_before_writes_len + saved_data_size <= saved_before_write_avail) {
+        tmp.push_back(m);
         send_modified_ranges_notifications(t, notify_fn, tmp);
+      } else {
+        if (!tmp.empty()) {
+          send_modified_ranges_notifications(t, notify_fn, tmp);
+        }
+        while (m.start < m.end) {
+          ModifiedRangeAndProt mm = m;
+          if (mm.end - mm.start > saved_before_write_avail) {
+            mm.end = mm.start + saved_before_write_avail;
+          }
+          m.start = mm.end;
+          m.saved_before_write_data += mm.end - mm.start;
+          tmp.push_back(mm);
+          send_modified_ranges_notifications(t, notify_fn, tmp);
+        }
       }
     }
   }
   modified_ranges.clear();
+  saved_before_write_data.clear();
 }
 
 void RemixModule::notify_memory_change(ReplayTask* t, const MemoryRange& range,
-                                       int prot, MemChangeType change_type) {
+                                       int prot, MemChangeType change_type,
+                                       size_t saved_before_write_offset) {
   // Ignore changes to remix_module data.
   if (memory_range().contains(range)) {
     return;
@@ -919,11 +987,47 @@ void RemixModule::notify_memory_change(ReplayTask* t, const MemoryRange& range,
   // this matter?
 
   modified_ranges.push_back({ range.start().as_int(), range.end().as_int(),
+                              saved_before_write_offset,
                               t->trace_reader().time(), prot, change_type });
 }
 
+void RemixModule::notify_will_write(ReplayTask* t, const MemoryRange& range) {
+  // Ignore pending changes to remix_module data.
+  if (!(module_flags & MODULE_NEEDS_NOTIFY_WILL_WRITE_RANGE) ||
+      memory_range().contains(range)) {
+    return;
+  }
+  ASSERT(t, !last_saved_before_write_data)
+      << "Previous will_write not matched with write?";
+
+  size_t saved_before_write_len = saved_before_write_data.size();
+  saved_before_write_data.resize(saved_before_write_len + range.size());
+  ssize_t len = t->read_bytes_fallible(range.start(), range.size(),
+      saved_before_write_data.data() + saved_before_write_len);
+  if (len >= 0) {
+    saved_before_write_data.resize(saved_before_write_len + len);
+
+    last_saved_before_write_source = range.start();
+    last_saved_before_write_data = saved_before_write_len + HAS_DATA_OFFSET;
+    last_saved_before_write_data_len = len;
+  }
+}
+
 void RemixModule::notify_written(ReplayTask* t, const MemoryRange& range) {
-  notify_memory_change(t, range, -1, MEM_WRITE);
+  // Ignore changes to remix_module data.
+  if (memory_range().contains(range)) {
+    return;
+  }
+  if (last_saved_before_write_source) {
+    ASSERT(t, last_saved_before_write_source == range.start())
+        << "notify_will_write does not match following notify_written";
+    ASSERT(t, last_saved_before_write_data_len >= range.size())
+        << "insufficient data saved before write";
+  }
+  notify_memory_change(t, range, -1, MEM_WRITE, last_saved_before_write_data);
+  last_saved_before_write_data = 0;
+  last_saved_before_write_data_len = 0;
+  last_saved_before_write_source = nullptr;
 }
 
 void RemixModule::notify_will_exec(ReplayTask* t) {

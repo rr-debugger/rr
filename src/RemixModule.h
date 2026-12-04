@@ -140,7 +140,7 @@ public:
   remote_code_ptr find_code_symbol(const char* symbol) const;
 
   remote_ptr<void> free_start() const { return module_end; }
-  remote_ptr<void> free_end() const { return stack_start; }
+  remote_ptr<void> free_end() const { return saved_before_write_start; }
   remote_ptr<void> stack_top() const { return mem_end; }
 
   /**
@@ -175,8 +175,14 @@ public:
     if (host) {
       host->notify_mapped(t, this, range, prot);
     }
-    notify_memory_change(t, range, prot, MEM_MAP);
+    notify_memory_change(t, range, prot, MEM_MAP, 0);
   }
+  /**
+   * These come in pairs. A notify_will_write is always followed by
+   * notify_written (after the memory has been written) before any
+   * other notify_will_write.
+   */
+  void notify_will_write(ReplayTask*, const MemoryRange&);
   void notify_written(ReplayTask* t, const MemoryRange& range);
   /**
    * Notify that a breakpoint was added or removed.
@@ -184,7 +190,7 @@ public:
    * invalidate translations.
    */
   void notify_breakpoint_changed(ReplayTask* t, const MemoryRange& range) {
-    notify_memory_change(t, range, -1, MEM_WRITE_BREAKPOINT);
+    notify_memory_change(t, range, -1, MEM_WRITE_BREAKPOINT, 0);
   }
   /**
    * Notifies of mprotect changes by trapping system calls. Does not notify
@@ -194,7 +200,16 @@ public:
    * be cancelled by some ptracer.
    */
   void notify_mprotect(ReplayTask* t, const MemoryRange& range, int new_prot) {
-    notify_memory_change(t, range, new_prot, MEM_PROTECT);
+    notify_memory_change(t, range, new_prot, MEM_PROTECT, 0);
+  }
+  void notify_will_madvise(ReplayTask* t, const MemoryRange& range,
+                           int advice) {
+    switch (advice) {
+      case MADV_DONTNEED:
+      case MADV_REMOVE:
+        notify_will_write(t, range);
+        break;
+    }
   }
   void notify_madvise(ReplayTask* t, const MemoryRange& range, int advice) {
     switch (advice) {
@@ -208,7 +223,7 @@ public:
     if (in_call) {
       return;
     }
-    notify_memory_change(t, range, 0, MEM_UNMAP);
+    notify_memory_change(t, range, 0, MEM_UNMAP, 0);
   }
 
   void notify_will_exec(ReplayTask* t);
@@ -240,9 +255,11 @@ private:
   void setup_rr_page_syscalls(ReplayTask* t);
   void set_log_modules_from_environment(ReplayTask* t);
   void notify_memory_change(ReplayTask* t, const MemoryRange& range, int prot,
-                            MemChangeType change_type);
+                            MemChangeType change_type,
+                            size_t saved_before_write_offset);
   void send_modified_ranges_notifications(ReplayTask* t, remote_code_ptr notify_fn,
                                           std::vector<ModifiedRangeAndProt>& v);
+  void apply_saved_before_write_data(ReplayTask* t, std::vector<ModifiedRangeAndProt>& v);
 
   bool try_handle_segfault(ReplayTask* t,
                            std::vector<MemoryRange>* unmaps) const;
@@ -307,8 +324,10 @@ private:
   remote_ptr<void> mem_base;
   // End of remix binary.
   remote_ptr<void> module_end;
-  // Everything between module_end and stack_start is managed by
+  // Everything between module_end and saved_before_write_start is managed by
   // the remix module for its own use.
+  // Buffer we use to track memory values before they're overwritten
+  remote_ptr<void> saved_before_write_start;
   // Start of remix stack.
   remote_ptr<void> stack_start;
   // End of remix module area.
@@ -328,6 +347,10 @@ private:
   remote_ptr<remote_code_ptr> remix_crash_handler;
   remote_ptr<bool> remix_enable_stack_extension;
   std::vector<ModifiedRangeAndProt> modified_ranges;
+  std::vector<uint8_t> saved_before_write_data;
+  remote_ptr<void> last_saved_before_write_source;
+  uint64_t last_saved_before_write_data;
+  size_t last_saved_before_write_data_len;
   uint64_t module_flags;
   intptr_t init_cookie;
   StopReason last_stop_reason;

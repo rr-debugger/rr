@@ -613,6 +613,8 @@ public:
    * by the kernel.
    * |flags| can contain values from Task::WriteFlags.
    */
+  void notify_will_write(Task* t, remote_ptr<void> addr, size_t num_bytes,
+                         uint32_t flags);
   void notify_written(Task* t, remote_ptr<void> addr, size_t num_bytes,
                       uint32_t flags);
 
@@ -717,6 +719,12 @@ public:
    */
   void unmap(Task* t, remote_ptr<void> addr, ssize_t num_bytes);
 
+  /**
+   * Notification of pending madvise call. This must not execute syscalls in
+   * |t|.
+   */
+  void will_advise(Task* t, remote_ptr<void> addr, ssize_t num_bytes,
+                   int advice);
   /**
    * Notification of madvise call.
    */

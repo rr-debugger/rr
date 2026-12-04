@@ -675,6 +675,44 @@ static void notify_modified_ranges_for_event(ModifiedRangeAndProt* ranges,
     tool_hooks->notify_modified_range(ranges[i]);
   }
 
+  // All ranges should either have saved_before_write_data or not. We check.
+  HaveOriginalData have_original_data = HAVE_NEW_DATA;
+  bool need_will_write_notifications = false;
+  if (tool_hooks->needs_notify_will_write_range()) {
+    for (int i = 0; i < num_ranges; ++i) {
+      if (ranges[i].change_type == MEM_WRITE) {
+        // saved_before_write_data can be zero if there's no previous value,
+        // only
+        // the new values (e.g. for writes performed during execve).
+        HaveOriginalData have_data = ranges[i].saved_before_write_data
+                                         ? HAVE_ORIGINAL_DATA
+                                         : HAVE_NEW_DATA;
+        if (need_will_write_notifications) {
+          remix_assert(have_data == have_original_data);
+        } else {
+          need_will_write_notifications = true;
+          have_original_data = have_data;
+        }
+      }
+    }
+
+    if (have_original_data == HAVE_ORIGINAL_DATA) {
+      // Restore original memory values. All map operations have already
+      // occurred so it's safe to do this.
+      for (int i = num_ranges - 1; i >= 0; --i) {
+        if (ranges[i].change_type == MEM_WRITE) {
+          app_pc start = (app_pc)ranges[i].start;
+          app_pc end = (app_pc)ranges[i].end;
+          // Swap this data with the current data so that the data in memory
+          // is the original data and saved_before_write_data points to the new
+          // values.
+          swap_app_bytes(start, (app_pc)ranges[i].saved_before_write_data,
+                         end - start);
+        }
+      }
+    }
+  }
+
   for (int i = 0; i < num_ranges; ++i) {
     if (ranges[i].change_type != MEM_WRITE) {
       continue;
@@ -686,6 +724,17 @@ static void notify_modified_ranges_for_event(ModifiedRangeAndProt* ranges,
               start, end, prot, (int)MEM_WRITE);
 
     invalidate_code(start, end);
+    if (need_will_write_notifications) {
+      tool_hooks->notify_will_modify_range(ranges[i].start, end - start,
+                                           have_original_data);
+      app_pc start = (app_pc)ranges[i].start;
+      app_pc end = (app_pc)ranges[i].end;
+      if (have_original_data == HAVE_ORIGINAL_DATA) {
+        // Copy the new values back.
+        memcpy_to_app(start, (app_pc)ranges[i].saved_before_write_data,
+                      end - start);
+      }
+    }
     tool_hooks->notify_modified_range(ranges[i]);
   }
 }
@@ -754,6 +803,8 @@ void before_monitored_syscall(uint8_t is_32bit, uintptr_t return_address) {
             madv_dontneed_original_end = 0;
             madv_dontneed_restart_point = 0;
           }
+          tool_hooks->notify_will_modify_range(start, end - start,
+                                               HAVE_ORIGINAL_DATA);
           break;
         }
       }
@@ -795,6 +846,7 @@ uintptr_t monitored_syscall(uint8_t is_32bit) {
           range.end = ceil_page_size(remix_registers.rdi + remix_registers.rsi);
           range.prot = -1;
           range.event = current_event;
+          range.saved_before_write_data = 0;
           range.change_type = MEM_WRITE;
           if (madv_dontneed_original_start && madv_dontneed_original_end) {
             // The requested MADV_DONTNEED range overlaps the remix range.

@@ -29,6 +29,9 @@ extern struct user_regs_struct remix_registers;
  */
 extern uint64_t remix_rcb;
 
+enum {
+  MODULE_NEEDS_NOTIFY_WILL_WRITE_RANGE = 0x01,
+};
 /**
  * Flags exposed to rr RemixModule. Must be initialized during remix_init().
  */
@@ -169,6 +172,10 @@ enum MemChangeType {
 struct ModifiedRangeAndProt {
   uint64_t start;
   uint64_t end;
+  // In the remix module: if nonzero, then the location where we have saved the before-write data
+  // In rr: if nonzero, then HAS_DATA_OFFSET + the location in the saved_before_write_data
+  // vector where the saved data is.
+  uint64_t saved_before_write_data;
   TraceFrameTime event;
   // -1 means no prot change. If >= 0, all pages intersecting [start, end)
   // have their protection changed.

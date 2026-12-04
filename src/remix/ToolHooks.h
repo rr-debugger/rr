@@ -35,6 +35,11 @@ struct GeneratedFragment {
 
 enum { DID_EXECUTE_FINAL_FRAGMENT_ABORTED = 0x01 };
 
+enum HaveOriginalData {
+  HAVE_ORIGINAL_DATA,
+  HAVE_NEW_DATA,
+};
+
 /**
  * Base class for all tools.
  */
@@ -50,6 +55,11 @@ public:
   virtual void notify_will_execute(pid_t /*rec_tid*/,
                                    uint32_t /*rec_tid_serial*/,
                                    TraceFrameTime /*event*/) {}
+  virtual bool needs_notify_will_write_range() { return false; }
+  /* This is called while the data in memory have their initial values */
+  virtual void notify_will_modify_range(
+      uintptr_t /*start*/, size_t /*size*/,
+      HaveOriginalData /*have_original_data*/) {}
   virtual void notify_modified_range(const ModifiedRangeAndProt&) {}
   /* Called every time we're about to execute code at `pc`. Only happens if
    * add_visit_ip(pc) was called. Note that this can be called even if there is

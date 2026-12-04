@@ -168,16 +168,26 @@ FrameTime ReplayTask::current_frame_time() const {
   return current_trace_frame().time();
 }
 
+void ReplayTask::write_data_record_from_trace(const TraceReader::RawData& buf, uint32_t flags) {
+  if (!buf.addr.is_null() && buf.data.size() > 0) {
+    auto t = session().find_task(buf.rec_tid);
+    t->write_bytes_helper(buf.addr, buf.data.size(), buf.data.data(), NULL, flags);
+    t->vm()->maybe_update_breakpoints(t, buf.addr.cast<uint8_t>(),
+                                      buf.data.size());
+  }
+}
+
 // Returns number of bytes written (including holes)
 static size_t write_data_with_holes(ReplayTask* t,
-                                    const TraceReader::RawDataWithHoles& buf) {
+                                    const TraceReader::RawDataWithHoles& buf,
+                                    uint32_t flags) {
   unique_ptr<AutoRemoteSyscalls> remote;
   size_t data_offset = 0;
   size_t addr_offset = 0;
   auto holes_iter = buf.holes.begin();
   while (data_offset < buf.data.size() || holes_iter != buf.holes.end()) {
     if (holes_iter != buf.holes.end() && holes_iter->offset == addr_offset) {
-      t->write_zeroes(&remote, buf.addr + addr_offset, holes_iter->size);
+      t->write_zeroes(&remote, buf.addr + addr_offset, holes_iter->size, flags);
       addr_offset += holes_iter->size;
       ++holes_iter;
       continue;
@@ -186,9 +196,10 @@ static size_t write_data_with_holes(ReplayTask* t,
     if (holes_iter != buf.holes.end()) {
       data_end = data_offset + holes_iter->offset - addr_offset;
     }
+
     bool ok = true;
     ssize_t nwritten = t->write_bytes_helper(buf.addr + addr_offset, data_end - data_offset,
-                                             buf.data.data() + data_offset,&ok);
+                                             buf.data.data() + data_offset, &ok, flags);
 
     ASSERT(t, ok || buf.size_validation == MemWriteSizeValidation::CONSERVATIVE)
         << "Should have written " << buf.data.size() << " bytes to " << (buf.addr + addr_offset)
@@ -200,7 +211,7 @@ static size_t write_data_with_holes(ReplayTask* t,
   return addr_offset;
 }
 
-void ReplayTask::apply_data_record_from_trace() {
+void ReplayTask::apply_data_record_from_trace(uint32_t flags) {
   TraceReader::RawDataWithHoles buf;
   bool ok = trace_reader().read_raw_data_for_frame_with_holes(buf);
   ASSERT(this, ok);
@@ -208,18 +219,18 @@ void ReplayTask::apply_data_record_from_trace() {
     return;
   }
   auto t = session().find_task(buf.rec_tid);
-  size_t size = write_data_with_holes(t, buf);
+  size_t size = write_data_with_holes(t, buf, flags);
   t->vm()->maybe_update_breakpoints(t, buf.addr.cast<uint8_t>(), size);
 }
 
-void ReplayTask::apply_all_data_records_from_trace() {
+void ReplayTask::apply_all_data_records_from_trace(uint32_t flags) {
   TraceReader::RawDataWithHoles buf;
   while (trace_reader().read_raw_data_for_frame_with_holes(buf)) {
     if (buf.addr.is_null()) {
       continue;
     }
     auto t = session().find_task(buf.rec_tid);
-    size_t size = write_data_with_holes(t, buf);
+    size_t size = write_data_with_holes(t, buf, flags);
     t->vm()->maybe_update_breakpoints(t, buf.addr.cast<uint8_t>(), size);
   }
 }
@@ -349,6 +360,9 @@ void ReplayTask::ensure_initialized_remix_module(ReplayTask* rt,
   rt->vm()->load_remix(rt, module_range, tool_path, nullptr, 0, test_options);
   auto module = rt->vm()->remix_module();
   if (account_for_execve) {
+    for (auto& w : rt->post_exec_writes()) {
+      module->notify_written(rt, MemoryRange(w.addr, w.data.size()));
+    }
     module->did_complete_execve(rt);
   }
 }

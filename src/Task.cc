@@ -3504,6 +3504,7 @@ ssize_t Task::write_bytes_helper(remote_ptr<void> addr, ssize_t buf_size,
                               const void* buf, bool* ok, uint32_t flags) {
   // See read_bytes_fallible.
   addr = untagged_addr(arch(), addr);
+  vm()->notify_will_write(this, addr, buf_size, flags);
   ssize_t nwritten = write_bytes_helper_no_notifications(addr, buf_size, buf, ok, flags);
   if (nwritten > 0) {
     vm()->notify_written(this, addr, nwritten, flags);
@@ -3583,11 +3584,12 @@ uint64_t Task::write_ranges(const vector<FileMonitor::Range>& ranges,
   return result;
 }
 
-void Task::write_zeroes(unique_ptr<AutoRemoteSyscalls>* remote, remote_ptr<void> addr, size_t size) {
+void Task::write_zeroes(unique_ptr<AutoRemoteSyscalls>* remote, remote_ptr<void> addr, size_t size, uint32_t flags) {
   if (!size) {
     return;
   }
 
+  vm()->notify_will_write(this, addr, size, flags);
   remote_ptr<void> initial_addr = addr;
   size_t initial_size = size;
   vector<uint8_t> zeroes;
@@ -3618,12 +3620,12 @@ void Task::write_zeroes(unique_ptr<AutoRemoteSyscalls>* remote, remote_ptr<void>
     }
     zeroes.resize(bytes);
     memset(zeroes.data(), 0, bytes);
-    ssize_t written = write_bytes_helper_no_notifications(addr, bytes, zeroes.data(), nullptr, 0);
+    ssize_t written = write_bytes_helper_no_notifications(addr, bytes, zeroes.data(), nullptr, flags);
     ASSERT(this, written == (ssize_t)bytes);
     addr += bytes;
     size -= bytes;
   }
-  vm()->notify_written(this, initial_addr, initial_size, 0);
+  vm()->notify_written(this, initial_addr, initial_size, flags);
 }
 
 void Task::will_schedule() {

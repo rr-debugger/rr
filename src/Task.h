@@ -782,6 +782,22 @@ public:
 
   enum WriteFlags {
     IS_BREAKPOINT_RELATED = 0x1,
+    // This indicates the the data being written is the initial data for a new
+    // mapping. The mapping may refer to existing pages that we already know about.
+    // AddressSpace will skip notifying remix modules about these writes because:
+    // -- data for the first mapping of new pages can be obtained by examining the
+    // trace directly instead
+    // -- remapping of already-known pages does not change their values
+    // If we map some pages, unmap them, and something writes to the pages, then
+    // we remap them, this is still OK because
+    // -- If a mapping exists while the pages were written by tracees, we'll observe
+    // those writes directly
+    // -- If no mapping exists while the pages were written by tracees or non-tracees,
+    // the remapping will look like a new mapping and the data will be in the trace
+    // -- If a mapping exists while the pages were written by non-tracees, that's
+    // not supported
+    IS_INITIAL_DATA_FOR_MAPPING = 0x2,
+    IS_AUTO_REMOTE_MEMORY = 0x4,
   };
   /**
    * Write |val| to |child_addr|.
@@ -803,10 +819,10 @@ public:
 
   template <typename T>
   void write_mem(remote_ptr<T> child_addr, const T* val, int count,
-                 bool* ok = nullptr) {
+                 bool* ok = nullptr, uint32_t flags = 0) {
     DEBUG_ASSERT(type_has_no_holes<T>());
     write_bytes_helper(child_addr, sizeof(*val) * count,
-                       static_cast<const void*>(val), ok);
+                       static_cast<const void*>(val), ok, flags);
   }
 
   uint64_t write_ranges(const std::vector<FileMonitor::Range>& ranges,
@@ -817,7 +833,7 @@ public:
    * For efficiency tries using MADV_REMOVE via `remote`. Caches
    * an AutoRemoteSyscalls in `*remote`.
    */
-  void write_zeroes(std::unique_ptr<AutoRemoteSyscalls>* remote, remote_ptr<void> addr, size_t size);
+  void write_zeroes(std::unique_ptr<AutoRemoteSyscalls>* remote, remote_ptr<void> addr, size_t size, uint32_t flags);
 
   /**
    * Don't use these helpers directly; use the safer and more

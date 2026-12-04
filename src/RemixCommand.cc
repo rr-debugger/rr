@@ -260,6 +260,9 @@ static void ensure_initialized_remix_module(ReplayTask* rt,
   auto module = rt->vm()->remix_module();
   *init_cookie = module->init_cookie_returned();
   if (account_for_execve) {
+    for (auto& w : rt->post_exec_writes()) {
+      module->notify_written(rt, MemoryRange(w.addr, w.data.size()));
+    }
     module->did_complete_execve(rt);
   }
 }
