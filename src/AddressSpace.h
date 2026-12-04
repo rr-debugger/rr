@@ -261,6 +261,27 @@ struct WatchConfig {
   bool operator!=(const WatchConfig& other) const {
     return !(*this == other);
   }
+  bool operator<(const WatchConfig& other) const {
+    if (addr < other.addr) {
+      return true;
+    }
+    if (addr > other.addr) {
+      return false;
+    }
+    if (num_bytes < other.num_bytes) {
+      return true;
+    }
+    if (num_bytes > other.num_bytes) {
+      return false;
+    }
+    if (type < other.type) {
+      return true;
+    }
+    if (type > other.type) {
+      return false;
+    }
+    return false;
+  }
 };
 
 /**

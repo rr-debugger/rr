@@ -363,6 +363,11 @@ function pack {
     return $exit_code
 }
 
+function remix {
+    _RR_TRACE_DIR="$workdir" test-monitor $TIMEOUT remix.err \
+        rr $GLOBAL_OPTIONS remix NullTool 1> remix.out 2> remix.err
+}
+
 function do_ps { psflags=$1
     _RR_TRACE_DIR="$workdir" \
         $RR_EXE $GLOBAL_OPTIONS ps $psflags
@@ -422,8 +427,9 @@ function failed { msg=$1;
     echo "Test '$TESTNAME' FAILED: $msg"
 }
 
-function passed {
-    echo "Test '$TESTNAME' PASSED"
+# The optional argument is appended to the message.
+function passed { type=$1;
+    echo "Test '$TESTNAME' PASSED$type"
 }
 
 function passed_msg { msg=$1
@@ -435,23 +441,24 @@ function skipped_msg { msg=$1
     echo "NOTE: Test '$TESTNAME' skipped ($msg)"
 }
 
-function just_check_replay_err {
-    if [[ $(cat replay.err) != "" ]]; then
-        failed ": error during replay:"
+# $kind is "replay" (the default) or "remix".
+function just_check_replay_err { kind=${1:-replay};
+    if [[ $(cat $kind.err) != "" ]]; then
+        failed ": error during $kind:"
         echo "--------------------------------------------------"
-        cat replay.err
+        cat $kind.err
         echo "--------------------------------------------------"
-        echo "replay.out:"
+        echo "$kind.out:"
         echo "--------------------------------------------------"
-        cat replay.out
+        cat $kind.out
         echo "--------------------------------------------------"
         return 1
     fi
     return 0
 }
 
-function just_check_record { token=$1;
-     if [ ! -f record.out -o ! -f replay.err -o ! -f replay.out -o ! -f record.err ]; then
+function just_check_record { token=$1; kind=${2:-replay};
+     if [ ! -f record.out -o ! -f $kind.err -o ! -f $kind.out -o ! -f record.err ]; then
         failed "output files not found."
     elif [[ $(cat record.err) != "" ]]; then
         failed ": error during recording:"
@@ -473,11 +480,11 @@ function just_check_record { token=$1;
     return 1
 }
 
-function just_check_record_replay_match {
-    if [[ $(diff record.out replay.out) != "" ]]; then
-        failed ": output from recording different than replay"
-        echo "diff -U8 $workdir/record.out $workdir/replay.out"
-        diff -U8 record.out replay.out
+function just_check_record_replay_match { kind=${1:-replay};
+    if [[ $(diff record.out $kind.out) != "" ]]; then
+        failed ": output from recording different than $kind"
+        echo "diff -U8 $workdir/record.out $workdir/$kind.out"
+        diff -U8 record.out $kind.out
         return 1
     fi
     return 0
@@ -486,13 +493,23 @@ function just_check_record_replay_match {
 # Check that (i) no error during replay; (ii) recorded and replayed
 # output match; (iii) the supplied token was found in the output.
 # Otherwise the test fails.
-function check { token=$1;
-    if ! just_check_record $1; then return;
-    elif ! just_check_replay_err; then return;
-    elif ! just_check_record_replay_match; then return;
+# $kind is "replay" or "remix".
+function check_kind { kind=$1; token=$2;
+    if ! just_check_record "$token" $kind; then return;
+    elif ! just_check_replay_err $kind; then return;
+    elif ! just_check_record_replay_match $kind; then return;
     else
         passed
     fi
+}
+
+function check { token=$1;
+    check_kind replay "$token"
+}
+
+# Like `check`, but for the output of `remix`.
+function check_remix { token=$1;
+    check_kind remix "$token"
 }
 
 # Like `check`, but omit the check that the output matches between record and
@@ -536,6 +553,11 @@ function compare_test { token=$1; replayflags=$2;
     record $test
     replay $replayflags
     check $token
+
+    if [[ $TEST_REMIX != "" && $bitness != "_32" ]]; then
+        remix
+        check_remix $token
+    fi
 }
 
 #  debug_test

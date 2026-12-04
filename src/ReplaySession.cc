@@ -386,7 +386,7 @@ void ReplaySession::unload_remix() {
   }
 }
 
-ReplaySession::shr_ptr ReplaySession::clone() {
+ReplaySession::shr_ptr ReplaySession::clone(ExposeEmuFsFiles expose_emufs_files) {
   LOG(debug) << "Deepforking ReplaySession " << this << " ...";
 
   finish_initializing();
@@ -395,6 +395,9 @@ ReplaySession::shr_ptr ReplaySession::clone() {
   shr_ptr session(new ReplaySession(*this));
   LOG(debug) << "  deepfork session is " << session.get();
 
+  if (expose_emufs_files == ExposeEmuFsFiles::Exposed) {
+    session->emufs().set_expose_files();
+  }
   copy_state_to(*session, emufs(), session->emufs());
 
   return session;

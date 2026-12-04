@@ -141,6 +141,8 @@ struct BreakStatus {
   }
 
   Task* task() const { return task_context.task; }
+
+  bool operator==(const BreakStatus& other) const;
 };
 enum RunCommand {
   // Continue until we hit a breakpoint or a new replay event

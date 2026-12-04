@@ -128,6 +128,12 @@ struct ReplayResult {
   // one iteration to go. did_fast_forward may be false in this case if the
   // instruction executes exactly twice.
   bool incomplete_fast_forward;
+
+  bool operator==(const ReplayResult& other) {
+    return status == other.status && break_status == other.break_status &&
+           did_fast_forward == other.did_fast_forward &&
+           incomplete_fast_forward == other.incomplete_fast_forward;
+  }
 };
 
 /**
@@ -159,6 +165,11 @@ private:
   ReplayTraceStepType action;
 };
 
+enum class ExposeEmuFsFiles {
+  Deleted,
+  Exposed
+};
+
 /** Encapsulates additional session state related to replay. */
 class ReplaySession final : public Session {
 public:
@@ -185,7 +196,7 @@ public:
    * session. Partially initialized sessions automatically finish
    * initializing when necessary.
    */
-  shr_ptr clone();
+  shr_ptr clone(ExposeEmuFsFiles expose_emufs_files = ExposeEmuFsFiles::Deleted);
 
   /**
    * Return true if we're in a state where it's OK to clone. For example,

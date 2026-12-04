@@ -1778,8 +1778,39 @@ TempFile create_temporary_file(const char* pattern) {
   return result;
 }
 
-ScopedFd open_memory_file(const std::string &name) {
-  ScopedFd fd(syscall(SYS_memfd_create, name.c_str(), 0));
+static ScopedFd create_memfd_file(const string &real_name) {
+  ScopedFd fd(syscall(SYS_memfd_create, real_name.c_str(), 0));
+  return fd;
+}
+
+static void replace_char(string& s, char c, char replacement) {
+  size_t i = 0;
+  while (string::npos != (i = s.find(c, i))) {
+    s[i] = replacement;
+  }
+}
+
+ScopedFd open_tmpfs_file(const string &real_name, string& name_out) {
+  name_out = real_name;
+  replace_char(name_out, '/', '\\');
+  name_out = string(tmp_dir()) + '/' + name_out;
+  name_out = name_out.substr(0, 255);
+
+  ScopedFd fd =
+      ScopedFd(name_out.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0700);
+  return fd;
+}
+
+ScopedFd open_memory_file(const std::string &name)
+{
+  ScopedFd fd(create_memfd_file(name));
+  if (!fd.is_open()) {
+    string name_out;
+    fd = open_tmpfs_file(name, name_out);
+    /* Remove the fs name so that we don't have to worry about
+     * cleaning up this segment in error conditions. */
+    unlink(name_out.c_str());
+  }
   return fd;
 }
 

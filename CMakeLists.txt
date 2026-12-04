@@ -666,6 +666,7 @@ set(RR_SOURCES
   src/record_syscall.cc
   src/RecordTask.cc
   src/Registers.cc
+  src/RemixCommand.cc
   src/RemixModule.cc
   src/remote_code_ptr.cc
   src/ReplayCommand.cc
@@ -1090,6 +1091,7 @@ set(BASIC_TESTS
   async_signal_jit
   at_threadexit
   bad_ip
+  x86/bad_ip2
   bad_syscall
   barrier
   big_buffers
@@ -1473,6 +1475,9 @@ set(BASIC_TESTS
   x86/seccomp_stop_remote_syscall
   seccomp_tsync
   seccomp_veto_exec
+  x86/self_modifying_code
+  x86/self_modifying_code_mmap
+  x86/self_modifying_code_wx
   self_shebang
   self_sigint
   sem
@@ -1550,6 +1555,7 @@ set(BASIC_TESTS
   stdout_cloexec
   stdout_dup
   stdout_redirect
+  x86/string_instructions_zero_iterations
   switch_read
   symlink
   sync
@@ -1822,6 +1828,7 @@ set(TESTS_WITH_PROGRAM
   x86/string_instructions_multiwatch
   x86/string_instructions_replay
   x86/string_instructions_singlestep_fastforward
+  x86/string_instruction_switch
   x86/string_instructions_watch
   x86/syscallbuf_branch_check
   syscallbuf_fd_disabling
@@ -2002,6 +2009,18 @@ set(TESTS_WITHOUT_PROGRAM
   watchpoint_unaligned2
   when
 )
+
+# Tests that need remix. remix only supports x86-64, so these are never
+# built or run as 32-bit tests.
+if(remix)
+  set(TESTS_WITH_PROGRAM ${TESTS_WITH_PROGRAM}
+    remix/chaos_fragmentation
+  )
+  set(TESTS_WITHOUT_PROGRAM ${TESTS_WITHOUT_PROGRAM}
+    remix/async_kill_with_syscallbuf_remix
+    remix/many_yields_remix
+  )
+endif()
 
 if(BUILD_TESTS)
   # Part of the installable testsuite (test files).
@@ -2212,6 +2231,9 @@ if(BUILD_TESTS)
     endforeach(header)
 
     foreach(test ${BASIC_TESTS} ${TESTS_WITH_PROGRAM} x86/cpuid test_lib tick0 watchpoint_unaligned2 exit_fast)
+      if (${test} MATCHES "^remix/.*")
+        continue()
+      endif()
       configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/test/${test}.c"
                      "${CMAKE_CURRENT_BINARY_DIR}/32/${test}.c"
                      COPYONLY)
@@ -2237,6 +2259,9 @@ if(BUILD_TESTS)
 
     foreach(test ${BASIC_TESTS} ${BASIC_CPP_TESTS} ${TESTS_WITH_PROGRAM})
       if (NOT ${CMAKE_SYSTEM_PROCESSOR} STREQUAL "aarch64" AND ${test} MATCHES "^arm/.*")
+        continue()
+      endif()
+      if (${test} MATCHES "^remix/.*")
         continue()
       endif()
       get_filename_component(testname ${test} NAME)
@@ -2331,6 +2356,9 @@ if(BUILD_TESTS)
 
     foreach(test ${TESTS_WITH_PROGRAM} ${TESTS_WITHOUT_PROGRAM})
       if (NOT ${CMAKE_SYSTEM_PROCESSOR} STREQUAL "aarch64" AND ${test} MATCHES "^arm/.*")
+        continue()
+      endif()
+      if (${test} MATCHES "^remix/.*")
         continue()
       endif()
       get_filename_component(testname ${test} NAME)

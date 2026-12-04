@@ -528,6 +528,12 @@ TempFile create_temporary_file(const char* pattern);
  */
 ScopedFd open_memory_file(const std::string &name);
 
+/**
+ * Opens a temporary file with a name in the filesystem.
+ * `name_out` is the filesystem name.
+ */
+ScopedFd open_tmpfs_file(const std::string &name, std::string& name_out);
+
 void good_random(void* out, size_t out_len);
 
 std::vector<std::string> current_env();

@@ -32,6 +32,18 @@ using namespace std;
 
 namespace rr {
 
+bool BreakStatus::operator==(const BreakStatus& other) const {
+  vector<WatchConfig> w1 = watchpoints_hit;
+  vector<WatchConfig> w2 = other.watchpoints_hit;
+  sort(w1.begin(), w1.end());
+  sort(w2.begin(), w2.end());
+  return w1 == w2 && signal == other.signal &&
+         breakpoint_hit == other.breakpoint_hit &&
+         singlestep_complete == other.singlestep_complete &&
+         approaching_ticks_target == other.approaching_ticks_target &&
+         task_exit == other.task_exit;
+}
+
 struct Session::CloneCompletion {
   struct AddressSpaceClone {
     Task* clone_leader;
@@ -162,6 +174,7 @@ Task* Session::new_task(pid_t tid, pid_t rec_tid, uint32_t serial,
 }
 
 vector<AddressSpace*> Session::vms() const {
+  finish_initializing();
   vector<AddressSpace*> result;
   for (auto& vm : vm_map) {
     result.push_back(vm.second);
@@ -776,7 +789,7 @@ void Session::copy_state_to(Session& dest, EmuFs& emu_fs, EmuFs& dest_emu_fs) {
   }
   dest.clone_completion = std::move(completion);
 
-  DEBUG_ASSERT(dest.vms().size() > 0);
+  DEBUG_ASSERT(dest.vm_map.size() > 0);
 }
 
 bool Session::has_cpuid_faulting() {
