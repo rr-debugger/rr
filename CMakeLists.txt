@@ -35,6 +35,11 @@ if(POLICY CMP0148)
   cmake_policy(SET CMP0148 OLD)
 endif()
 
+# Silence a warning.
+if(POLICY CMP0076)
+  cmake_policy(SET CMP0076 NEW)
+endif()
+
 # On single configuration generators, make Debug the default configuration
 if(NOT CMAKE_CONFIGURATION_TYPES)
   if(NOT CMAKE_BUILD_TYPE)
@@ -1038,6 +1043,7 @@ if(remix)
                               PROPERTIES COMPILE_FLAGS "${RR_FLAGS_RELEASE} ${REMIX_ISA_FLAGS} -fno-builtin-malloc -include sys/user.h -DHAVE_MREMAP=0 -DHAVE_MORECORE=0 -DNO_MALLOC_STATS=1 -Dmalloc_getpagesize=PAGE_SIZE -DLACKS_TIME_H=1 -Wno-strict-prototypes -fno-stack-protector")
   set(REMIX_TOOLS
     NullTool
+    StatisticsTool
   )
   foreach(tool ${REMIX_TOOLS})
     set_source_files_properties(src/remix/tool/${tool}.cc
@@ -1059,6 +1065,9 @@ if(remix)
     install(TARGETS rrremix_${tool}
             DESTINATION lib/rr)
   endforeach(tool)
+  target_sources(rrremix_StatisticsTool
+    PUBLIC src/remix/tool/StatisticsTool_stubs.S
+  )
 endif()
 
 ##--------------------------------------------------
