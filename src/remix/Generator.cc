@@ -551,17 +551,26 @@ void Generator::emit_xgetbv() {
   emit_.label(label);
 }
 
-static void report_instruction_error(app_pc pc, int opcode) {
+void report_instruction_error(app_pc pc, int opcode, RemixErrorCode code) {
+  remix_error_details.code = code;
+  remix_error_details.pc = (uint64_t)pc;
+  int out_chars;
+  disassemble_set_syntax(DR_DISASM_INTEL);
+  disassemble_to_buffer(GLOBAL_DCONTEXT, pc, pc, false, false, remix_error_details.disassembly,
+                        sizeof(remix_error_details.disassembly), &out_chars);
+  // Chop off trailing newline
+  remix_error_details.disassembly[out_chars - 1] = 0;
   remix_abort("Unsupported instruction at %p (opcode %s)", pc,
               decode_opcode_name(opcode));
 }
 
 static void instruction_unsupported_for_replay(app_pc pc, int opcode) {
-  report_instruction_error(pc, opcode);
+  report_instruction_error(pc, opcode, REMIX_ERROR_INSTRUCTION_UNSUPPORTED_FOR_REPLAY);
 }
 
-static void instruction_unsupported_on_this_cpu(app_pc pc, int opcode, const char*) {
-  report_instruction_error(pc, opcode);
+static void instruction_unsupported_on_this_cpu(app_pc pc, int opcode, const char* family) {
+  strcpy(remix_error_details.instruction_family, family);
+  report_instruction_error(pc, opcode, REMIX_ERROR_INSTRUCTION_UNSUPPORTED_ON_THIS_CPU);
 }
 
 void Generator::emit_rdrand(app_pc pc) {

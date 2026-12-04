@@ -1135,9 +1135,10 @@ bool cpuid_faulting_works() {
   return cpuid_faulting_ok;
 }
 
-const CPUIDRecord* find_cpuid_record(const vector<CPUIDRecord>& records,
+const CPUIDRecord* find_cpuid_record(const CPUIDRecord* records, size_t record_count,
                                      uint32_t eax, uint32_t ecx) {
-  for (const auto& rec : records) {
+  for (size_t i = 0; i < record_count; ++i) {
+    const CPUIDRecord& rec = records[i];
     if (rec.eax_in == eax && (rec.ecx_in == ecx || rec.ecx_in == UINT32_MAX)) {
       return &rec;
     }
@@ -2361,6 +2362,37 @@ size_t word_size(SupportedArch arch) {
   RR_ARCH_FUNCTION(word_size_arch, arch);
 }
 
+static int decode_utf8_extra_bytes(const string& str, size_t* i, size_t count, int value) {
+  size_t j = *i + 1;
+  if (j + count > str.size()) {
+    return 0;
+  }
+  while (count > 0) {
+    if ((str[j] & ~0x3f) != 0x80) {
+      return 0;
+    }
+    value += str[j] & 0x3f;
+    ++j;
+    --count;
+  }
+  *i = j - 1;
+  return value;
+}
+
+static int try_decode_utf8(const string& str, size_t* i) {
+  uint8_t b1 = str[*i];
+  if ((b1 & ~0x1f) == 0xc0) {
+    return decode_utf8_extra_bytes(str, i, 1, b1 & 0x1f);
+  }
+  if ((b1 & ~0x0f) == 0xe0) {
+    return decode_utf8_extra_bytes(str, i, 2, b1 & 0x0f);
+  }
+  if ((b1 & ~0x07) == 0xf0) {
+    return decode_utf8_extra_bytes(str, i, 3, b1 & 0x07);
+  }
+  return 0;
+}
+
 string json_escape(const string& str, size_t pos) {
   string out;
   for (size_t i = pos; i < str.size(); ++i) {
@@ -2373,8 +2405,18 @@ string json_escape(const string& str, size_t pos) {
       out += "\\\\";
     } else if (c == '\"') {
       out += "\\\"";
-    } else {
+    } else if (c < 0x80) {
       out += c;
+    } else {
+      int unichar = try_decode_utf8(str, &i);
+      if (unichar > 0) {
+        char buf[8];
+        sprintf(buf, "\\u%04x", c);
+        out += buf;
+      } else {
+        // replacement char
+        out += "\\ufffd";
+      }
     }
   }
   return out;

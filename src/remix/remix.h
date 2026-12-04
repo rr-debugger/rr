@@ -91,6 +91,38 @@ extern RemixSighandlerState remix_sighandler_state;
  */
 extern void* remix_crash_handler;
 
+enum RemixErrorCode {
+  // No details were filled in.
+  REMIX_ERROR_NONE = 0,
+  // The instruction cannot be replayed, e.g. RDRAND.
+  // `pc` is the PC of the instruction and `disassembly`
+  // is its disassembly.
+  REMIX_ERROR_INSTRUCTION_UNSUPPORTED_FOR_REPLAY,
+  // The instruction is not supported on the current CPU.
+  // `pc` is the PC of the instruction and `disassembly`
+  // is its disassembly.
+  REMIX_ERROR_INSTRUCTION_UNSUPPORTED_ON_THIS_CPU,
+  // This instruction is not supported by remix.
+  REMIX_ERROR_INSTRUCTION_UNSUPPORTED_FOR_REMIX,
+  // 5-level page tables (57-bit addresses) are not supported.
+  REMIX_ERROR_FIVE_LEVEL_PAGE_TABLES_UNSUPPORTED,
+};
+
+/**
+ * When remix triggers a SIGABRT this structure may be filled in
+ */
+struct RemixErrorDetails {
+  RemixErrorCode code;
+  // Relevant application PC or 0 if none relevant
+  uint64_t pc;
+  // Disassembly of instruction at `pc` if relevant
+  char disassembly[64];
+  // Instruction class at `pc` if relevant (e.g., "sha")
+  char instruction_family[16];
+};
+
+extern RemixErrorDetails remix_error_details;
+
 // The total bounds of the range of memory reserved for remix.
 // We must protect this against rogue buffered MADV_DONTNEEDs.
 extern uintptr_t remix_range_start;

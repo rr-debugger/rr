@@ -1013,6 +1013,8 @@ inline uint32_t INC_flags() {
          EFLAGS_READ_SF;
 }
 
+void report_instruction_error(app_pc pc, int opcode, RemixErrorCode code);
+
 REMIX_TARGET_END
 
 #endif /* RR_GENERATOR_H_ */

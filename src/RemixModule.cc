@@ -240,7 +240,7 @@ RemixModule::RemixModule(ReplayTask* t, const MemoryRange& mem,
          floor_page_size(mem.start()) == mem.start() &&
              floor_page_size(mem.end()) == mem.end());
   if (t->arch() != x86_64) {
-    CLEAN_FATAL() << "Only x86-64 supported currently";
+    STRUCTURED_FATAL("RemixArchitectureNotSupported").task(t) << "Only x86-64 supported currently";
   }
   ASSERT(t, NativeArch::arch() == t->arch());
   tool_path_ = path;
@@ -623,6 +623,32 @@ static int64_t read_watch(ReplayTask* t) {
   return ok ? val : -1234;
 }
 
+void RemixModule::handle_structured_remix_error(ReplayTask* t) const {
+  auto remix_error_details = find_symbol("remix_error_details").cast<RemixErrorDetails>();
+  if (!remix_error_details) {
+    return;
+  }
+  auto details = t->read_mem(remix_error_details);
+  if (details.code == REMIX_ERROR_INSTRUCTION_UNSUPPORTED_FOR_REPLAY) {
+    STRUCTURED_FATAL("InstructionUnsupportedForReplay").task(t).instruction_address(t, details.pc)
+      .disassembly(details.disassembly)
+      << "Instruction not supported for replay: " << details.disassembly;
+  }
+  if (details.code == REMIX_ERROR_INSTRUCTION_UNSUPPORTED_ON_THIS_CPU) {
+    STRUCTURED_FATAL("InstructionUnsupportedOnThisCpu").task(t).instruction_address(t, details.pc)
+      .disassembly(details.disassembly).instruction_family(details.instruction_family)
+      << "Instruction not supported on this CPU: " << details.disassembly;
+  }
+  if (details.code == REMIX_ERROR_INSTRUCTION_UNSUPPORTED_FOR_REMIX) {
+    STRUCTURED_FATAL("InstructionUnsupportedForRemix").task(t).instruction_address(t, details.pc)
+      .disassembly(details.disassembly)
+      << "Instruction not supported for remix: " << details.disassembly;
+  }
+  if (details.code == REMIX_ERROR_FIVE_LEVEL_PAGE_TABLES_UNSUPPORTED) {
+    STRUCTURED_FATAL("FiveLevelPageTablesNotSupported").task(t);
+  }
+}
+
 intptr_t RemixModule::call_helper(ReplayTask* t, remote_code_ptr ip,
                                   const vector<intptr_t>& params,
                                   vector<uint8_t>& stack_data) const {
@@ -731,6 +757,9 @@ intptr_t RemixModule::call_helper(ReplayTask* t, remote_code_ptr ip,
         }
         break;
       }
+      case SIGABRT:
+        handle_structured_remix_error(t);
+        break;
     }
     ASSERT(t, false)
         << " remix produced rogue status " << t->status() << " at " << t->ip()

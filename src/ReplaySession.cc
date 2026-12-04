@@ -362,6 +362,7 @@ void ReplaySession::check_virtual_address_size() const
     return;
   }
 
+  STRUCTURED_FATAL("FiveLevelPageTablesNotSupported");
   CLEAN_FATAL() << "The trace uses " << (uint32_t)virtual_address_size_needed <<
       " bit virtual addresses but this system does not support that size.";
 }
@@ -605,10 +606,10 @@ void ReplaySession::handle_unrecorded_cpuid_fault(
   if (rec) {
     if (rec->ecx_in == UINT32_MAX &&
         (r.ax() == CPUID_AMD_CACHE_TOPOLOGY || r.ax() == CPUID_AMD_PLATFORM_QOS)) {
-      const CPUIDRecord* rec2 = find_cpuid_record(records, CPUID_GETVENDORSTRING, 0);
-      if (!rec2 || is_cpu_vendor_amd(rec2->out)) {
-        LOG(error) << "Can't find extended AMD CPUID records. Replay will likely fail. " <<
-          "Please re-record the trace with an up-to-date version of rr.";
+      if (is_cpu_amd(records)) {
+        STRUCTURED_FATAL("MissingExtendedAmdCpuidRecords").task(t).instruction_address(t, r.ip().register_value())
+          << "Can't find extended AMD CPUID records. Replay will likely fail. "
+          << "Please re-record the trace with an up-to-date version of rr.";
       }
     }
     r.set_cpuid_output(rec->out.eax, rec->out.ebx, rec->out.ecx, rec->out.edx);

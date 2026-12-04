@@ -305,6 +305,7 @@ private:
                             const Registers& target_regs, Ticks target_ticks);
   void flush_other_process_modified_ranges(ReplayTask* t);
   void flush_modified_ranges(ReplayTask* t);
+  void handle_structured_remix_error(ReplayTask* t) const;
 
   static void insert_data(std::vector<uint8_t>& stack_data, const void* p,
                           size_t s, size_t align) {

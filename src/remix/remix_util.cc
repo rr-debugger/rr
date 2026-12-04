@@ -28,6 +28,7 @@ using namespace std;
 extern "C" {
 
 uint32_t remix_log_modules;
+RemixErrorDetails remix_error_details;
 
 void remix_abort(const char* format, ...) {
   va_list ap;

@@ -315,9 +315,12 @@ bool cpuid_faulting_works();
  * Locate a CPUID record for the give parameters, or return nullptr if there
  * isn't one.
  */
-const CPUIDRecord* find_cpuid_record(const std::vector<CPUIDRecord>& records,
+const CPUIDRecord* find_cpuid_record(const CPUIDRecord* records, size_t record_count,
                                      uint32_t eax, uint32_t ecx);
-
+inline const CPUIDRecord* find_cpuid_record(const std::vector<CPUIDRecord>& records,
+                                            uint32_t eax, uint32_t ecx) {
+  return find_cpuid_record(records.data(), records.size(), eax, ecx);
+}
 /**
  * Return true if the trace's CPUID values are "compatible enough" with our
  * CPU's CPUID values.
