@@ -139,7 +139,7 @@ _CONSTANT_STATIC unique_ptr<deque<char>> log_buffer;
 // When non-null, log messages are flushed to this file.
 _CONSTANT_STATIC ostream* log_file;
 // Maximum size of `log_buffer`.
-size_t log_buffer_size;
+static size_t log_buffer_size;
 
 static void flush_log_file() { log_file->flush(); }
 
