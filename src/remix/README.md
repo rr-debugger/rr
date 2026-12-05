@@ -1,3 +1,15 @@
+# Building with remix
+
+Clone DynamoRio from https://github.com/Pernosco/dynamorio/commits/github-undefined-flags/ and build it somewhere, e.g. into `~/dynamorio/obj`.
+
+Configure rr for remix with a command line like
+```
+(cd ~/rr/obj; cmake -DCMAKE_PREFIX_PATH=~/dynamorio/obj  -DCMAKE_BUILD_TYPE=DEBUG -Dremix=TRUE ../rr)
+```
+Build rr.
+
+Record something with `rr record ...` and then replay with remix via `rr replay --remix -a`.
+
 # Tools
 
 Tool code runs in the address space of each tracee process. Tool code and the remix framework run in a dedicated memory region guaranteed not to be used by the tracee. When a tool is present, whenever rr needs to run code in the tracee, instead of using `PTRACE_CONT` etc we pass control to remix which generates translated code from the application binary code and runs that instead.

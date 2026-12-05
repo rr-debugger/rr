@@ -1002,6 +1002,8 @@ if(rr_32BIT AND rr_64BIT)
 endif()
 
 if(remix)
+  # Find DynamoRio built somewhere, ideally from
+  # https://github.com/Pernosco/dynamorio/commits/github-undefined-flags/
   find_package(DynamoRIO REQUIRED)
 
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/zen_tables.cc"
