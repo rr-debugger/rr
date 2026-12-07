@@ -125,7 +125,9 @@ class RRCmd(gdb.Command):
         for arg in args:
             arg_strs.append(":" + hex_escape(arg))
         rv = gdb.execute(cmd_prefix + ''.join(arg_strs), to_string=True);
-        rv_match = re.search('received: "(.*)"', rv, re.MULTILINE);
+        # Under gdb's MI interpreter the captured output is MI-escaped
+        # (received: \"...\"), so allow backslashes around the quotes.
+        rv_match = re.search(r'received: \\*"([^"\\]*)\\*"', rv, re.MULTILINE);
         if not rv_match:
             gdb.write("Response error: " + rv)
             return

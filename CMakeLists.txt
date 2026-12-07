@@ -2020,6 +2020,7 @@ set(TESTS_WITHOUT_PROGRAM
   watchpoint_step
   watchpoint_unaligned2
   when
+  when_mi
 )
 
 # Tests that need remix. remix only supports x86-64, so these are never
