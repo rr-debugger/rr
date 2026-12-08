@@ -1101,7 +1101,11 @@ static void retry_syscall_patch(RecordTask* t, remote_code_ptr orig_syscall_ip)
   ASSERT(t, !should_retry);
 }
 
-static void syscall_not_restarted(RecordTask* t) {
+/**
+ * Pop |t|'s interrupted syscall, which isn't restarted. |entering_syscall|
+ * says whether |t| is at the entry of a syscall.
+ */
+static void syscall_not_restarted(RecordTask* t, bool entering_syscall) {
   LOG(debug) << "  " << t->tid << ": popping abandoned interrupted " << t->ev()
              << "; pending events:";
   if (IS_LOGGING(debug)) {
@@ -1116,12 +1120,16 @@ static void syscall_not_restarted(RecordTask* t) {
   // moved the task back to the syscall instruction, which now makes a
   // different syscall. The patch overwrites the instructions that end at
   // orig_syscall_ip, including that syscall instruction, so we can't patch
-  // while the task is there: it would resume in the middle of the patch
-  // instead of making the syscall. The new syscall defers the patch to its
-  // exit again.
+  // - while the task is at the syscall instruction: it would resume in the
+  //   middle of the patch instead of making the syscall;
+  // - while the task is entering the new syscall (|entering_syscall|):
+  //   handling the entry reads the syscall instruction, and a restart of
+  //   the new syscall moves the task back to it.
+  // The new syscall defers the patch to its exit again.
   remote_code_ptr ip = t->regs().ip();
   if (should_retry_patch &&
-      ip != orig_syscall_ip.decrement_by_syscall_insn_length(t->arch())) {
+      ip != orig_syscall_ip.decrement_by_syscall_insn_length(t->arch()) &&
+      !(entering_syscall && ip == orig_syscall_ip)) {
     LOG(debug) << "Retrying deferred syscall patching non-restarted syscall at " << orig_syscall_ip << " (current ip " << t->regs().ip() << ")";
     retry_syscall_patch(t, orig_syscall_ip);
   }
@@ -1152,7 +1160,7 @@ static bool maybe_restart_syscall(RecordTask* t) {
     return true;
   }
   if (EV_SYSCALL_INTERRUPTION == t->ev().type()) {
-    syscall_not_restarted(t);
+    syscall_not_restarted(t, true);
   }
   return false;
 }
@@ -1175,14 +1183,14 @@ static void maybe_discard_syscall_interruption(RecordTask* t, intptr_t ret) {
 
   syscallno = t->ev().Syscall().number;
   if (0 > ret) {
-    syscall_not_restarted(t);
+    syscall_not_restarted(t, false);
   } else if (t->arch() == x86 || t->arch() == x86_64) {
     SupportedArch arch;
     if (get_syscall_instruction_arch(t, t->regs().ip(), &arch) && arch == t->arch() &&
         (syscallno == ret || is_restart_syscall_syscall(ret, t->ev().Syscall().arch()))) {
       return;
     }
-    syscall_not_restarted(t);
+    syscall_not_restarted(t, false);
   }
 }
 
