@@ -9,6 +9,10 @@ on:
       architecture:
         required: true
         type: string
+      remix:
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build-and-test:
@@ -21,11 +25,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build
-        run: ./scripts/github-actions-build.sh
+        run: REMIX=${{ inputs.remix }} ./scripts/github-actions-build.sh
 
       - name: Test
         id: test
-        run: ./scripts/github-actions-test.sh
+        run: REMIX=${{ inputs.remix }} ./scripts/github-actions-test.sh
 
       - name: Upload failed-test artifacts
         uses: actions/upload-artifact@v4

@@ -27,6 +27,15 @@ jobs:
       label: ${{ needs.setup.outputs.RUNNER_LABEL }}
       architecture: x86_64
 
+  x86-64-remix:
+    uses: ./.github/workflows/build-and-test.yml
+    needs: setup
+    if: github.repository == 'rr-debugger/rr'
+    with:
+      label: ${{ needs.setup.outputs.RUNNER_LABEL }}
+      architecture: x86_64
+      remix: true
+
   arm64:
     uses: ./.github/workflows/build-and-test.yml
     needs: setup
@@ -41,6 +50,7 @@ jobs:
     needs:
       - setup
       - x86-64
+      - x86-64-remix
       - arm64
     if: ${{ always() && github.repository == 'rr-debugger/rr' }}
     steps:
