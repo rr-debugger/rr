@@ -1418,6 +1418,8 @@ uint32_t Generator::analyze_instruction_opcode(instr_t& instruction) {
     case OP_cpuid:
     case OP_rdtsc:
     case OP_rdtscp:
+    case OP_tpause:
+    case OP_umwait:
     case OP_rdrand:
     // Some instrumentation tools are simpler if repeating string instructions
     // are their own fragment. They're not that common so we may as well
@@ -1700,6 +1702,8 @@ void Generator::output_instruction(AnalysisBase& analysis,
     case OP_hlt:
     case OP_rdtsc:
     case OP_rdtscp:
+    case OP_tpause:
+    case OP_umwait:
       // We always emit a stop after these instructions
       break;
 
@@ -2119,6 +2123,8 @@ void Generator::output_instruction_skipped(app_pc end_pc,
     case OP_into:
     case OP_rdtsc:
     case OP_rdtscp:
+    case OP_tpause:
+    case OP_umwait:
     case OP_int3:
     case OP_hlt:
     case OP_syscall:

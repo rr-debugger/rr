@@ -879,6 +879,8 @@ public:
         case OP_hlt:
         case OP_rdtsc:
         case OP_rdtscp:
+        case OP_tpause:
+        case OP_umwait:
           emit_sync_signal_stop();
           break;
         case OP_cpuid:
