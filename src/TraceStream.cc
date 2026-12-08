@@ -15,6 +15,7 @@
 #include <sys/file.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <sys/syscall.h>
 #include <sysexits.h>
 #include <dirent.h>
 
@@ -1558,6 +1559,13 @@ void TraceWriter::close(CloseStatus status, const TraceUuid* uuid) {
   header.setMaxVirtualAddressSize(max_virtual_address_size);
   header.setCpuImproperlyConfigured(to_tristate(PerfCounters::improperly_configured()));
 
+  if (this->bind_to_cpu >= 0) {
+    // This relies on this thread being bound to the same CPU.
+    unsigned int node;
+    syscall(SYS_getcpu, nullptr, &node);
+    header.setNodeId(node);
+  }
+
   {
     struct utsname uname_buf;
     int ret = uname(&uname_buf);
@@ -1805,6 +1813,7 @@ TraceReader::TraceReader(const string& dir)
       cpu_improperly_configured_ = false;
       break;
   }
+  node_id_ = header.getNodeId();
 
   const auto& uname = header.getUname();
   uname_.sysname = data_to_str(uname.getSysname());
@@ -1844,6 +1853,7 @@ TraceReader::TraceReader(const TraceReader& other)
   chaos_mode_known_ = other.chaos_mode_known_;
   cpu_improperly_configured_known_ = other.cpu_improperly_configured_known_;
   cpu_improperly_configured_ = other.cpu_improperly_configured_;
+  node_id_ = other.node_id_;
   aarch64_pauth_ = other.aarch64_pauth_;
   aarch64_tpidr_ = other.aarch64_tpidr_;
   exclusion_range_ = other.exclusion_range_;

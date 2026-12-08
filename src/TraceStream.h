@@ -542,6 +542,9 @@ public:
     *known = cpu_improperly_configured_known_;
     return cpu_improperly_configured_;
   }
+  int32_t node_id() const {
+    return node_id_;
+  }
   bool aarch64_pauth() const { return aarch64_pauth_; }
   bool aarch64_tpidr() const { return aarch64_tpidr_; }
 
@@ -592,6 +595,7 @@ private:
   bool cpu_improperly_configured_;
   bool aarch64_pauth_;
   bool aarch64_tpidr_;
+  int32_t node_id_;
   uint32_t syscallbuf_fds_disabled_size_;
   uint32_t syscallbuf_hdr_size_;
   int required_forward_compatibility_version_;

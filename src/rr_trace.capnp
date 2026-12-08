@@ -168,6 +168,9 @@ struct Header {
   # optimization is not disabled) but the user chose to force recording to
   # continue regardless.
   cpuImproperlyConfigured @29 :CpuTriState = unknown;
+  # The node ID returned by getcpu() or -1 if that was not captured or the
+  # tracee was not bound to a CPU.
+  nodeId @33 :Int32 = -1;
 }
 
 # A file descriptor belonging to a task
