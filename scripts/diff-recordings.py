@@ -8,9 +8,8 @@ trace=sys.argv[1]
 
 rr=os.path.join(os.environ["HOME"], "rr", "obj", "bin", "rr")
 rr_env=os.environ.copy()
-rr_env["RR_LOG"]="ReplaySession:debug"
-rerun=subprocess.Popen([rr, "rerun", "--singlestep=event,icount,rip,rax,rbx,rcx,rdx,rsp,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,15", trace],stdout=subprocess.PIPE,env=rr_env)
-remix=subprocess.Popen([rr, "rerun", "-x", "--singlestep=event,icount,rip,rax,rbx,rcx,rdx,rsp,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,15", trace],stdout=subprocess.PIPE,env=rr_env)
+rerun=subprocess.Popen([rr, "rerun", "--singlestep=event,icount,rip,rax,rbx,rcx,rdx,rsp,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15", trace],stdout=subprocess.PIPE,env=rr_env)
+remix=subprocess.Popen([rr, "rerun", "-x", "--singlestep=event,icount,rip,rax,rbx,rcx,rdx,rsp,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15", trace],stdout=subprocess.PIPE,env=rr_env)
 
 previous_line=""
 while True:
