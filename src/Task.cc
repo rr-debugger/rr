@@ -601,14 +601,9 @@ static void ptrace_syscall_exit_legacy_arch(Task* t, Task* tracee, const Registe
         Registers r = tracee->regs();
         r.write_register_by_user_offset(addr, data);
         tracee->set_regs(r);
-      } else if (addr >= offsetof(typename Arch::user, u_debugreg[0]) &&
-                 addr < offsetof(typename Arch::user, u_debugreg[8]) &&
-                 t->session().is_recording()) {
-        size_t regno =
-            (addr - offsetof(typename Arch::user, u_debugreg[0])) /
-            sizeof(data);
-        tracee->set_x86_debug_reg(regno, data);
       }
+      // Recording writes a debug register when the syscall enters (see
+      // prepare_ptrace_legacy()), and replay doesn't write it.
       break;
     }
     default:
@@ -884,19 +879,10 @@ void Task::on_syscall_exit_arch(int syscallno, const Registers& regs) {
               break;
             }
             case NT_ARM_HW_WATCH:
-            case NT_ARM_HW_BREAK: {
-              if (!session().is_recording()) {
-                break;
-              }
-              auto set = ptrace_get_regs_set<Arch>(
-                  this, regs, offsetof(ARM64Arch::user_hwdebug_state, dbg_regs[0]));
-              ASSERT(this, set.size() >= sizeof(int));
-              tracee->set_aarch64_debug_regs((int)regs.arg3(),
-                (ARM64Arch::user_hwdebug_state*)set.data(),
-                (set.size() - offsetof(ARM64Arch::user_hwdebug_state, dbg_regs[0]))/
-                  2*sizeof(ARM64Arch::hw_bp));
+            case NT_ARM_HW_BREAK:
+              // Recording writes the values when the syscall enters (see
+              // ptrace_set_hw_debug_regs()), and replay doesn't write them.
               break;
-            }
             case NT_ARM_PACA_KEYS: {
               auto set = ptrace_get_regs_set<Arch>(
                   this, regs, sizeof(ARM64Arch::user_pac_address_keys));
