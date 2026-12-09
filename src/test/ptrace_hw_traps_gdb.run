@@ -1,0 +1,10 @@
+source `dirname $0`/util.sh
+
+record $TESTNAME
+if grep -q 'skipping test' record.out; then
+  exit 77
+fi
+TARGET_PID=$(grep 'child ' record.out | awk '{print $2}')
+
+echo Targeting recorded pid $TARGET_PID ...
+debug_gdb_only $TESTNAME_NO_BITNESS "-f $TARGET_PID"
