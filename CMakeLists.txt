@@ -1405,6 +1405,7 @@ set(BASIC_TESTS
   ptrace_attach_thread_running
   ptrace_breakpoint
   ptrace_change_patched_syscall
+  ptrace_debug_reg_writes
   x86/ptrace_debug_regs
   ptrace_event_stop_sigcont
   ptrace_exec
