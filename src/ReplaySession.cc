@@ -60,10 +60,12 @@ static void split_at_address(ReplaySession::MemoryRanges& ranges,
 
 void ReplaySession::delete_range(ReplaySession::MemoryRanges& ranges,
                                  const MemoryRange& r) {
-  split_at_address(ranges, r.start());
-  split_at_address(ranges, r.end());
-  auto first = ranges.lower_bound(MemoryRange(r.start(), r.start() + 1));
-  auto last = ranges.lower_bound(MemoryRange(r.end(), r.end() + 1));
+  remote_ptr<void> start = floor_page_size(r.start());
+  remote_ptr<void> end = ceil_page_size(r.end());
+  split_at_address(ranges, start);
+  split_at_address(ranges, end);
+  auto first = ranges.lower_bound(MemoryRange(start, start + 1));
+  auto last = ranges.lower_bound(MemoryRange(end, end + 1));
   ranges.erase(first, last);
 }
 
@@ -122,7 +124,7 @@ const ReplaySession::MemoryRanges& ReplaySession::always_free_address_space(
       }
       if (is_prctl_syscall(syscall_event.number, syscall_event.arch())) {
         auto regs = frame.regs();
-        if (regs.arg2() == PR_SET_VMA_ANON_NAME) {
+        if (regs.arg1() == PR_SET_VMA && regs.arg2() == PR_SET_VMA_ANON_NAME) {
           remote_ptr<void> start = regs.arg3();
           size_t size = regs.arg4();
           delete_range(*result, MemoryRange(start, size));

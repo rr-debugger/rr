@@ -238,7 +238,8 @@ RemixModule::RemixModule(ReplayTask* t, const MemoryRange& mem,
       in_call(false) {
   ASSERT(t,
          floor_page_size(mem.start()) == mem.start() &&
-             floor_page_size(mem.end()) == mem.end());
+             floor_page_size(mem.end()) == mem.end())
+    << "Non-page-aligned mem.start() " << mem.start() << " mem.end() " << mem.end();
   if (t->arch() != x86_64) {
     STRUCTURED_FATAL("RemixArchitectureNotSupported").task(t) << "Only x86-64 supported currently";
   }
