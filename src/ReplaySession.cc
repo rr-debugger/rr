@@ -1479,6 +1479,10 @@ static bool treat_signal_event_as_deterministic(const SignalEvent& ev) {
     // deterministically.
     return false;
   }
+  if (ev.siginfo.si_signo == SIGTRAP && ev.siginfo.si_code == TRAP_HWBKPT) {
+    // Hardware breakpoint and watchpoint trap events don't happen during replay.
+    return false;
+  }
   if (ev.siginfo.si_signo == SIGSEGV && ev.siginfo.si_code == SEGV_PKUERR) {
     // We don't set up memory protection key state, so pkey-triggered signals
     // won't happen.

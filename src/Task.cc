@@ -602,7 +602,8 @@ static void ptrace_syscall_exit_legacy_arch(Task* t, Task* tracee, const Registe
         r.write_register_by_user_offset(addr, data);
         tracee->set_regs(r);
       } else if (addr >= offsetof(typename Arch::user, u_debugreg[0]) &&
-                  addr < offsetof(typename Arch::user, u_debugreg[8])) {
+                 addr < offsetof(typename Arch::user, u_debugreg[8]) &&
+                 t->session().is_recording()) {
         size_t regno =
             (addr - offsetof(typename Arch::user, u_debugreg[0])) /
             sizeof(data);
