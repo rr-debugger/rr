@@ -433,6 +433,12 @@ struct XSaveLayout {
   std::vector<XSaveFeatureLayout> feature_layouts;
 };
 
+constexpr int AVX_FEATURE_BIT = 2;
+constexpr int AVX_OPMASK_FEATURE_BIT = 5;
+constexpr int AVX_ZMM_HI256_FEATURE_BIT = 6;
+constexpr int AVX_ZMM_HI16_FEATURE_BIT = 7;
+constexpr int PKRU_FEATURE_BIT = 9;
+
 /**
  * Determine the layout of the native XSAVE area
  */

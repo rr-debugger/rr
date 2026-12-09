@@ -21,6 +21,7 @@
 namespace rr {
 
 class ElfFileReader;
+class ExtraRegisters;
 class Registers;
 class RemixModule;
 class ReplayTask;
@@ -84,7 +85,7 @@ public:
   void unload(ReplayTask* t);
 
   enum SinglestepMode { SINGLESTEP_NONE, SINGLESTEP, SINGLESTEP_FAST_FORWARD };
-  enum TargetMatchMode { MATCH_GP_REGS, MATCH_IP_ONLY };
+  enum TargetMatchMode { MATCH_IP_ONLY, MATCH_REGS };
   /**
    * Invoke remix_execute to run |t| until we are about to enter a syscall.
    * Execution stops at the next syscall instruction, before entering the
@@ -109,13 +110,14 @@ public:
   StopReason execute_emulate_ip(ReplayTask* t, remote_code_ptr ip,
                                 SinglestepMode step = SINGLESTEP_NONE);
   /**
-   * Invoke remix_execute to run |t| until we reach registers |regs| and
+   * Invoke remix_execute to run |t| until we reach registers |regs|/|extra_regs| and
    * tick count |ticks|.
    */
-  StopReason execute_to_target(ReplayTask* t, const Registers& target_regs,
+  StopReason execute_to_target(ReplayTask* t, const Registers& regs,
+                               const ExtraRegisters& extra_regs,
                                Ticks target_ticks,
-                               SinglestepMode step = SINGLESTEP_NONE,
-                               TargetMatchMode match = MATCH_GP_REGS);
+                               TargetMatchMode match,
+                               SinglestepMode step = SINGLESTEP_NONE);
 
   /**
    * Notify that |t| is about to change state without any instructions having
@@ -302,7 +304,9 @@ private:
   }
   std::vector<uint8_t> sync_reg_state(ReplayTask* t);
   StopReason execute_helper(ReplayTask* t, uint32_t flags,
-                            const Registers& target_regs, Ticks target_ticks);
+                            const Registers& target_regs,
+                            const ExtraRegisters& target_extra_regs,
+                            Ticks target_ticks);
   void flush_other_process_modified_ranges(ReplayTask* t);
   void flush_modified_ranges(ReplayTask* t);
   void handle_structured_remix_error(ReplayTask* t) const;
@@ -343,6 +347,7 @@ private:
   remote_ptr<uint8_t> remix_registers;
   remote_ptr<uint64_t> remix_rcb;
   remote_ptr<uint8_t> remix_target_registers;
+  remote_ptr<RemixMmRegisters> remix_target_mm_registers;
   remote_ptr<uint64_t> remix_target_rcb;
   remote_ptr<RemixSighandlerState> remix_sighandler_state;
   remote_ptr<remote_code_ptr> remix_crash_handler;

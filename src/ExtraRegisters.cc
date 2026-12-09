@@ -70,12 +70,6 @@ static bool reg_in_range(GdbServerRegister regno, GdbServerRegister low, GdbServ
   return true;
 }
 
-static constexpr int AVX_FEATURE_BIT = 2;
-static constexpr int AVX_OPMASK_FEATURE_BIT = 5;
-static constexpr int AVX_ZMM_HI256_FEATURE_BIT = 6;
-static constexpr int AVX_ZMM_HI16_FEATURE_BIT = 7;
-static constexpr int PKRU_FEATURE_BIT = 9;
-
 static const uint64_t PKRU_FEATURE_MASK = 1 << PKRU_FEATURE_BIT;
 
 static const size_t xsave_header_offset = 512;
@@ -970,9 +964,10 @@ void ExtraRegisters::compare_internal(const ExtraRegisters& reg2,
   bool avx512_present = false;
   bool avx512_hiregs_present = false;
   if (format() == XSAVE) {
-    avx_present = !!(xsave_native_layout().supported_feature_bits & (1 << AVX_FEATURE_BIT));
-    avx512_present = !!(xsave_native_layout().supported_feature_bits & (1 << AVX_ZMM_HI256_FEATURE_BIT));
-    avx512_hiregs_present = !!(xsave_native_layout().supported_feature_bits & (1 << AVX_ZMM_HI16_FEATURE_BIT));
+    uint64_t feature_bits = xsave_native_layout().supported_feature_bits;
+    avx_present = !!(feature_bits & (1 << AVX_FEATURE_BIT));
+    avx512_present = !!(feature_bits & (1 << AVX_ZMM_HI256_FEATURE_BIT));
+    avx512_hiregs_present = !!(feature_bits & (1 << AVX_ZMM_HI16_FEATURE_BIT));
   }
 
   switch (arch()) {

@@ -1127,8 +1127,9 @@ Completion ReplaySession::emulate_async_signal(
       t->vm()->add_breakpoint(in_syscallbuf_syscall_hook, BKPT_INTERNAL);
     }
     StopReason stop_reason = t->vm()->remix_module()->execute_to_target(
-        t, regs, ticks, remix_exec_mode(constraints),
-        in_syscallbuf_syscall_hook ? RemixModule::MATCH_IP_ONLY : RemixModule::MATCH_GP_REGS);
+        t, regs, extra_regs, ticks,
+        in_syscallbuf_syscall_hook ? RemixModule::MATCH_IP_ONLY : RemixModule::MATCH_REGS,
+        remix_exec_mode(constraints));
     if (in_syscallbuf_syscall_hook) {
       t->vm()->remove_breakpoint(in_syscallbuf_syscall_hook, BKPT_INTERNAL);
       if (stop_reason == STOPPED_BREAKPOINT &&
@@ -1547,7 +1548,8 @@ Completion ReplaySession::emulate_deterministic_signal(
       }
     } else {
       stop_reason = t->vm()->remix_module()->execute_to_target(
-          t, trace_frame.regs(), trace_frame.ticks(),
+          t, trace_frame.regs(), trace_frame.extra_regs(), trace_frame.ticks(),
+          RemixModule::MATCH_REGS,
           remix_exec_mode(constraints));
       if (stop_reason == STOPPED_BREAKPOINT ||
           stop_reason == STOPPED_SINGLESTEP) {

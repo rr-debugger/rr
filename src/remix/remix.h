@@ -42,6 +42,16 @@ extern uint64_t remix_module_flags;
  */
 extern struct user_regs_struct remix_target_registers;
 
+struct RemixMmRegisters {
+  uint8_t values[32 * 64];
+  uint8_t num_registers;
+  uint8_t register_bytes;
+};
+/**
+ * MM registers to stop at, when STOP_AT_TARGET is passed to remix_execute.
+ */
+extern RemixMmRegisters remix_target_mm_registers;
+
 /**
  * RCB to stop at, when STOP_AT_TARGET is passed to remix_execute.
  */
@@ -244,7 +254,11 @@ enum {
   STOP_SINGLESTEP_FAST_FORWARD = 0x20,
   STOP_SINGLESTEP_MASK = 0xf0,
 
-  STOP_MATCH_IGNORE_GP_REGS = 0x100,
+  /* Check that GP regs match the specified registers. If not set, only the PC
+     is matched. */
+  STOP_MATCH_GP_REGS = 0x100,
+  /* Check that MM regs match the specified registers. */
+  STOP_MATCH_MM_REGS = 0x200,
 };
 enum StopReason {
   /** Undefined value. Never returned by remix_execute. */

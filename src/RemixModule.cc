@@ -301,6 +301,7 @@ RemixModule::RemixModule(ReplayTask* t, const MemoryRange& mem,
   remix_registers = find_symbol("remix_registers").cast<uint8_t>();
   remix_rcb = find_symbol("remix_rcb").cast<uint64_t>();
   remix_target_registers = find_symbol("remix_target_registers").cast<uint8_t>();
+  remix_target_mm_registers = find_symbol("remix_target_mm_registers").cast<RemixMmRegisters>();
   remix_target_rcb = find_symbol("remix_target_rcb").cast<uint64_t>();
   remix_sighandler_state = find_symbol("remix_sighandler_state").cast<RemixSighandlerState>();
   remix_crash_handler = find_symbol("remix_crash_handler").cast<remote_code_ptr>();
@@ -389,6 +390,7 @@ RemixModule::RemixModule(const RemixModule& other)
       remix_registers(other.remix_registers),
       remix_rcb(other.remix_rcb),
       remix_target_registers(other.remix_target_registers),
+      remix_target_mm_registers(other.remix_target_mm_registers),
       remix_target_rcb(other.remix_target_rcb),
       remix_sighandler_state(other.remix_sighandler_state),
       remix_crash_handler(other.remix_crash_handler),
@@ -418,8 +420,7 @@ RemixModule::~RemixModule() {
 }
 
 static uint32_t remix_execute_flags(uint32_t mode,
-                                    RemixModule::SinglestepMode step,
-                                    RemixModule::TargetMatchMode match) {
+                                    RemixModule::SinglestepMode step) {
   switch (step) {
     case RemixModule::SINGLESTEP:
       mode |= STOP_SINGLESTEP;
@@ -430,47 +431,50 @@ static uint32_t remix_execute_flags(uint32_t mode,
     default:
       break;
   }
-  switch (match) {
-    case RemixModule::MATCH_IP_ONLY:
-      mode |= STOP_MATCH_IGNORE_GP_REGS;
-      break;
-    default:
-      break;
-  }
   return mode;
 }
 
 StopReason RemixModule::execute_to_syscall(ReplayTask* t, SinglestepMode step) {
-  return execute_helper(t, remix_execute_flags(STOP_AT_SYSCALL, step, MATCH_GP_REGS),
-                        t->regs(), 0);
+  return execute_helper(t, remix_execute_flags(STOP_AT_SYSCALL, step),
+                        t->regs(), t->extra_regs(), 0);
 }
 
 StopReason RemixModule::execute_to_ip(ReplayTask* t, remote_code_ptr ip,
                                       SinglestepMode step) {
   Registers r = t->regs();
   r.set_ip(ip);
-  return execute_helper(t, remix_execute_flags(STOP_AT_IP, step, MATCH_GP_REGS), r, 0);
+  return execute_helper(t, remix_execute_flags(STOP_AT_IP, step),
+                        r, t->extra_regs(), 0);
 }
 
 StopReason RemixModule::execute_to_breakpoint_fault(ReplayTask* t, remote_code_ptr ip,
                                                     SinglestepMode step) {
   Registers r = t->regs();
   r.set_ip(ip);
-  return execute_helper(t, remix_execute_flags(STOP_AT_BREAKPOINT_FAULT, step, MATCH_GP_REGS), r, 0);
+  return execute_helper(t, remix_execute_flags(STOP_AT_BREAKPOINT_FAULT, step),
+                        r, t->extra_regs(), 0);
 }
 
 StopReason RemixModule::execute_emulate_ip(ReplayTask* t, remote_code_ptr ip,
                                            SinglestepMode step) {
   Registers r = t->regs();
   r.set_ip(ip);
-  return execute_helper(t, remix_execute_flags(STOP_AT_IP_EMULATE, step, MATCH_GP_REGS), r, 0);
+  return execute_helper(t, remix_execute_flags(STOP_AT_IP_EMULATE, step),
+                        r, t->extra_regs(), 0);
 }
 
 StopReason RemixModule::execute_to_target(ReplayTask* t, const Registers& regs,
-                                          Ticks ticks, SinglestepMode step,
-                                          TargetMatchMode match) {
-  return execute_helper(t, remix_execute_flags(STOP_AT_TARGET, step, match), regs,
-                        ticks);
+                                          const ExtraRegisters& extra_regs,
+                                          Ticks ticks, TargetMatchMode match,
+                                          SinglestepMode step) {
+  uint32_t flags = remix_execute_flags(STOP_AT_TARGET, step);
+  if (match == MATCH_REGS) {
+    flags |= STOP_MATCH_GP_REGS;
+    if (extra_regs.format() != ExtraRegisters::NONE) {
+      flags |= STOP_MATCH_MM_REGS;
+    }
+  }
+  return execute_helper(t, flags, regs, extra_regs, ticks);
 }
 
 vector<uint8_t> RemixModule::sync_reg_state(ReplayTask* t) {
@@ -480,14 +484,65 @@ vector<uint8_t> RemixModule::sync_reg_state(ReplayTask* t) {
   return raw_reg;
 }
 
+static const int ZMM_REG_BYTES = 64;
+
+/**
+ * Copy 16 MM reg parts starting from `regno_base` to the destination buffer `dest_bufs`.
+ * The registers are spaced ZMM_REG_BYTES bytes apart in `dest_bufs`.
+ */
+static void copy_16_mm_regs(const ExtraRegisters& extra_regs, GdbServerRegister regno_base,
+                            uint8_t* dest_bufs) {
+  bool defined;
+  for (int i = 0; i < 16; ++i) {
+    extra_regs.read_register(dest_bufs + i*ZMM_REG_BYTES,
+        (GdbServerRegister)(regno_base + i), &defined);
+  }
+}
+
+static void convert_to_remix_mm_registers(const ExtraRegisters& extra_regs,
+                                          RemixMmRegisters& result) {
+  uint64_t feature_bits = xsave_native_layout().supported_feature_bits;
+  bool avx_present = !!(feature_bits & (1 << AVX_FEATURE_BIT));
+  bool avx512_present = !!(feature_bits & (1 << AVX_ZMM_HI256_FEATURE_BIT));
+  bool avx512_hiregs_present = !!(feature_bits & (1 << AVX_ZMM_HI16_FEATURE_BIT));
+
+  copy_16_mm_regs(extra_regs, DREG_64_XMM0, result.values);
+  if (avx512_hiregs_present) {
+    result.num_registers = 32;
+    copy_16_mm_regs(extra_regs, DREG_64_XMM16, result.values + 16*ZMM_REG_BYTES);
+  } else {
+    result.num_registers = 16;
+  }
+  if (!avx_present) {
+    result.register_bytes = 16;
+    return;
+  }
+
+  copy_16_mm_regs(extra_regs, DREG_64_YMM0H, result.values + 16);
+  if (avx512_hiregs_present) {
+    copy_16_mm_regs(extra_regs, DREG_64_YMM16H, result.values + 16*ZMM_REG_BYTES + 16);
+  }
+  if (!avx512_present) {
+    result.register_bytes = 32;
+    return;
+  }
+
+  copy_16_mm_regs(extra_regs, DREG_64_ZMM0H, result.values + 32);
+  if (avx512_hiregs_present) {
+    copy_16_mm_regs(extra_regs, DREG_64_ZMM16H, result.values + 16*ZMM_REG_BYTES + 32);
+  }
+  result.register_bytes = 64;
+}
+
 StopReason RemixModule::execute_helper(ReplayTask* t, uint32_t flags,
                                        const Registers& target_regs,
+                                       const ExtraRegisters& target_extra_regs,
                                        Ticks target_ticks) {
   t->activate_preload_thread_locals();
 
   ASSERT(t,
          execute_fn && remix_registers && remix_rcb && remix_target_registers &&
-             remix_target_rcb);
+             remix_target_mm_registers && remix_target_rcb);
   ASSERT(t, t->vm()->all_watchpoints().empty())
       << "Remix execution does not support watchpoints";
 
@@ -525,6 +580,11 @@ StopReason RemixModule::execute_helper(ReplayTask* t, uint32_t flags,
     auto raw_reg = target_regs.get_ptrace_for_arch(t->arch());
     t->write_mem(remix_target_registers, raw_reg.data(), raw_reg.size());
     if (stop_at == STOP_AT_TARGET) {
+      if (flags & STOP_MATCH_MM_REGS) {
+        RemixMmRegisters mm_registers;
+        convert_to_remix_mm_registers(target_extra_regs, mm_registers);
+        t->write_mem(remix_target_mm_registers, mm_registers);
+      }
       t->write_mem(remix_target_rcb, uint64_t(target_ticks));
     }
   }

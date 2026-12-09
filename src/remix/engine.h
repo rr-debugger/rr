@@ -75,6 +75,12 @@ typedef uint8_t AsmStub[1];
 void run_fragment(Fragment fragment);
 void save_xmm_state();
 void restore_xmm_state();
+// Returns true if the ZMM registers (other than the XMM0-XMM15 parts)
+// match remix_target_mm_registers.
+bool match_zmm_regs();
+// Returns true if the YMM registers (other than the XMM0-XMM15 parts)
+// match remix_target_mm_registers.
+bool match_ymm_regs();
 
 // Functions exported from C to assembly code
 int match_registers(void);

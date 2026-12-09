@@ -45,6 +45,7 @@ app_pc pending_fip;
 // Extra bits (just TF/AC for now) to be added into remix_registers.eflags
 uint64_t extra_rflags;
 struct user_regs_struct remix_target_registers;
+RemixMmRegisters remix_target_mm_registers __attribute__((aligned(64)));
 uint64_t remix_target_rcb;
 uint8_t remix_enable_stack_extension;
 RemixSighandlerState remix_sighandler_state;
@@ -71,7 +72,8 @@ uint32_t reference_mxcsr = 0x1f80;
 
 uint8_t stop_mode;
 uint8_t singlestep_mode;
-bool match_ignore_gp_regs;
+bool match_gp_regs;
+bool match_mm_regs;
 bool stop_flag;
 bool use_cpuid_faulting;
 bool correct_rcp_rsqrt;
@@ -597,6 +599,12 @@ void resurrect_saved_fragments() {
 
 RRPageSyscall remix_rr_page_syscalls[REMIX_MAX_RR_PAGE_SYSCALLS];
 
+static bool equal_16_bytes(const uint8_t* src1, const uint8_t* src2) {
+  const uint64_t* s1 = reinterpret_cast<const uint64_t*>(src1);
+  const uint64_t* s2 = reinterpret_cast<const uint64_t*>(src2);
+  return s1[0] == s2[0] && s1[1] == s2[1];
+}
+
 int match_registers() {
   remix_assert(remix_rcb == remix_target_rcb);
 
@@ -609,7 +617,7 @@ int match_registers() {
     return 0;                                                                  \
   }
   MATCH(rip);
-  if (!match_ignore_gp_regs) {
+  if (match_gp_regs) {
     MATCH(rax);
     MATCH(rbx);
     MATCH(rcx);
@@ -639,6 +647,30 @@ int match_registers() {
       remix_log(REMIX_LOG_EXEC, "match_registers mismatched orig_rax: %p vs %p",
                 (void*)r1.orig_rax, (void*)r2.orig_rax);
       return 0;
+    }
+  }
+  if (match_mm_regs) {
+    for (int i = 0; i < 16; ++i) {
+      if (!equal_16_bytes(saved_mm_regs + i*16, remix_target_mm_registers.values + i*64)) {
+        remix_log(REMIX_LOG_EXEC, "match_registers mismatched xmm%d", i);
+        return 0;
+      }
+    }
+    if (remix_target_mm_registers.register_bytes == 64 &&
+        remix_target_mm_registers.num_registers == 32) {
+      if (!match_zmm_regs()) {
+        remix_log(REMIX_LOG_EXEC, "match_registers zmm mismatch");
+        return 0;
+      }
+    } else if (remix_target_mm_registers.register_bytes == 32 &&
+               remix_target_mm_registers.num_registers == 16) {
+      if (!match_ymm_regs()) {
+        remix_log(REMIX_LOG_EXEC, "match_registers ymm mismatch");
+        return 0;
+      }
+    } else {
+      remix_assert(remix_target_mm_registers.register_bytes == 16 &&
+                   remix_target_mm_registers.num_registers == 16);
     }
   }
 #undef MATCH
@@ -988,7 +1020,8 @@ StopReason remix_execute(uint32_t flags, ModifiedRangeAndProt* ranges,
 
   stop_mode = flags & STOP_AT_MASK;
   singlestep_mode = flags & STOP_SINGLESTEP_MASK;
-  match_ignore_gp_regs = (flags & STOP_MATCH_IGNORE_GP_REGS) != 0;
+  match_gp_regs = !!(flags & STOP_MATCH_GP_REGS);
+  match_mm_regs = !!(flags & STOP_MATCH_MM_REGS);
   stop_flag = false;
   breakpoint_flag = false;
   sync_signal_flag = false;
