@@ -1411,6 +1411,7 @@ set(BASIC_TESTS
   x86/ptrace_exec32
   ptrace_exec_multithreaded
   ptrace_group_stop
+  ptrace_hw_traps
   ptrace_interrupt_syscall
   ptrace_kill_grandtracee
   ptrace_restart_syscall
@@ -1803,6 +1804,7 @@ set(TESTS_WITH_PROGRAM
   patch_syscall_killed_task
   prctl_tsc
   priority
+  ptrace_hw_traps_gdb
   ptrace_remote_unmap
   x86/rcp_rsqrt_memory_operands
   x86/rdtsc_loop

@@ -885,6 +885,9 @@ void Task::on_syscall_exit_arch(int syscallno, const Registers& regs) {
             }
             case NT_ARM_HW_WATCH:
             case NT_ARM_HW_BREAK: {
+              if (!session().is_recording()) {
+                break;
+              }
               auto set = ptrace_get_regs_set<Arch>(
                   this, regs, offsetof(ARM64Arch::user_hwdebug_state, dbg_regs[0]));
               ASSERT(this, set.size() >= sizeof(int));
@@ -1529,7 +1532,12 @@ TrapReasons Task::compute_trap_reasons() {
         as->has_any_watchpoint_changes() || (DS_WATCHPOINT_ANY & status);
   } else if (arch() == aarch64) {
     reasons.watchpoint = false;
-    reasons.singlestep = si.si_code == TRAP_TRACE;
+    // A singlestep that starts at a breakpoint instruction stops there
+    // without executing it, with TRAP_BRKPT.
+    reasons.singlestep = si.si_code == TRAP_TRACE ||
+                         (si.si_code == TRAP_BRKPT &&
+                          is_singlestep_resume(how_last_execution_resumed) &&
+                          ip() == address_of_last_execution_resume);
     reasons.watchpoint = si.si_code == TRAP_HWBKPT;
     if (reasons.watchpoint) {
       as->notify_watchpoint_fired(0, remote_ptr<void>((uintptr_t)si.si_addr),

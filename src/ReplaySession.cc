@@ -1482,8 +1482,11 @@ static bool treat_signal_event_as_deterministic(const SignalEvent& ev) {
     // deterministically.
     return false;
   }
-  if (ev.siginfo.si_signo == SIGTRAP && ev.siginfo.si_code == TRAP_HWBKPT) {
+  if (ev.siginfo.si_signo == SIGTRAP &&
+      (ev.siginfo.si_code == TRAP_HWBKPT || ev.siginfo.si_code == TRAP_TRACE)) {
     // Hardware breakpoint and watchpoint trap events don't happen during replay.
+    // On x86 such a trap has TRAP_TRACE when it coincides with a singlestep
+    // (other singlestep traps are recorded as nondeterministic).
     return false;
   }
   if (ev.siginfo.si_signo == SIGSEGV && ev.siginfo.si_code == SEGV_PKUERR) {
