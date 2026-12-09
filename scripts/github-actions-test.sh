@@ -12,6 +12,9 @@ let halfproc=`nproc`/2
 cd obj
 mkdir -p Testing/Temporary
 mv ../scripts/github-actions-CTestCostData.txt Testing/Temporary/CTestCostData.txt
+if [ $REMIX == "true" ]; then
+  export TEST_REMIX=1
+fi
 ctest -j$halfproc --verbose
 
 STATUS=$?
