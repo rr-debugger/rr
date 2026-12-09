@@ -315,6 +315,8 @@ enum RemixQuirk {
   XSAVE_COMPONENT_DATA,
   // Allow RDRAND in the specified range arg2..arg3
   ALLOW_RDRAND,
+  // Set value returned by LSL instruction with GDT_ENTRY_PER_CPU
+  LSL_GDT_ENTRY_PER_CPU_VALUE,
 };
 
 void remix_apply_quirk(RemixQuirk quirk, void* arg2, void* arg3, void* arg4, void* arg5);

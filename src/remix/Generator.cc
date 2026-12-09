@@ -22,6 +22,8 @@ void* Generator::analysis_buf;
 app_pc Generator::allow_rdrand_start;
 app_pc Generator::allow_rdrand_end;
 const uintptr_t Generator::rdrand_return_value = 0xabadcafedeadbeef;
+uint32_t Generator::lsl_GDT_ENTRY_PER_CPU_value;
+bool Generator::lsl_GDT_ENTRY_PER_CPU_value_set;
 bool Generator::seen_hle;
 
 void Generator::emit_save_flags(reg_id_t scratch) {
@@ -102,6 +104,7 @@ extern "C" AsmStub monitor_syscall_stub;
 
 extern "C" AsmStub flush_pending_fip_stub;
 extern "C" AsmStub xgetbv_stub;
+extern "C" AsmStub lsl_stub;
 extern "C" AsmStub handle_xsave_stub;
 extern "C" AsmStub pushf_stub;
 extern "C" AsmStub pushf16_stub;
@@ -576,6 +579,46 @@ static void instruction_unsupported_for_replay(app_pc pc, int opcode) {
 static void instruction_unsupported_on_this_cpu(app_pc pc, int opcode, const char* family) {
   strcpy(remix_error_details.instruction_family, family);
   report_instruction_error(pc, opcode, REMIX_ERROR_INSTRUCTION_UNSUPPORTED_ON_THIS_CPU);
+}
+
+void Generator::emit_lsl(app_pc pc) {
+  if (!Generator::lsl_GDT_ENTRY_PER_CPU_value_set) {
+    instruction_unsupported_for_replay(pc, OP_lsl);
+  }
+
+  instr_t& instruction = current_instruction();
+
+  emit_spill_scratch_registers();
+  set_scratch_regs_match_application(0);
+  scratch_regs_hold_rip = 0;
+
+  opnd_t src = instr_get_src(&instruction, 0);
+  opnd_size_t src_size = opnd_get_size(src);
+  if (src_size != OPSZ_4) {
+    emit_.mov(0, R8D());
+  }
+  init_tmp_instruction();
+  instr_set_opcode(&tmp_instruction, OP_mov_ld);
+  instr_set_num_opnds(GLOBAL_DCONTEXT, &tmp_instruction, 1, 1);
+  instr_set_src(&tmp_instruction, 0, src);
+  instr_set_dst(&tmp_instruction, 0, opnd_create_reg(reg_resize_to_opsz(DR_REG_R8, src_size)));
+  emit_.instruction(tmp_instruction);
+
+  emit_.mov(IPRel32(&Generator::lsl_GDT_ENTRY_PER_CPU_value), R9D());
+
+  Assembler::ForwardIPRel<int32_t> label;
+  emit_.lea(label, R10());
+  emit_.jmp_long(lsl_stub);
+  emit_.label(label);
+
+  opnd_t dst = instr_get_dst(&instruction, 0);
+  opnd_size_t dst_size = opnd_get_size(dst);
+  init_tmp_instruction();
+  instr_set_opcode(&tmp_instruction, OP_mov_ld);
+  instr_set_num_opnds(GLOBAL_DCONTEXT, &tmp_instruction, 1, 1);
+  instr_set_src(&tmp_instruction, 0, opnd_create_reg(reg_resize_to_opsz(DR_REG_R8, dst_size)));
+  instr_set_dst(&tmp_instruction, 0, dst);
+  emit_.instruction(tmp_instruction);
 }
 
 void Generator::emit_rdrand(app_pc pc) {
@@ -1935,6 +1978,10 @@ void Generator::output_instruction(AnalysisBase& analysis,
       emit_xgetbv();
       break;
 
+    case OP_lsl:
+      emit_lsl(analysis.pc);
+      break;
+
     case OP_rdrand:
       emit_rdrand(analysis.pc);
       generated->set_next_pc(end_pc);
@@ -2031,11 +2078,6 @@ void Generator::output_instruction(AnalysisBase& analysis,
         break;
       }
       RR_FALLTHROUGH;
-
-    // We would need special handling for this so that when used as a cheap
-    // hack to get the current CPU core number, it returns the right result ---
-    // since remix doesn't bind tracees to a particular CPU.
-    case OP_lsl:
 
     /** Many more privileged instructions arguably should be listed here */
     case OP_arpl:
@@ -2206,18 +2248,22 @@ void Generator::log_disassemble_fragment() {
 void remix_apply_quirk(RemixQuirk quirk, void* arg2, void* arg3, void* arg4, void* arg5) {
   AutoSaveRestoreState save_state;
 
-  if (quirk == RemixQuirk::XSAVE_COMPONENT_DATA) {
-    note_trace_cpuid_data_for_component((intptr_t)arg2, (uintptr_t)arg3, (uintptr_t)arg4, (uintptr_t)arg5);
-    return;
+  switch (quirk) {
+    case RemixQuirk::XSAVE_COMPONENT_DATA:
+      note_trace_cpuid_data_for_component((intptr_t)arg2, (uintptr_t)arg3, (uintptr_t)arg4, (uintptr_t)arg5);
+      break;
+    case RemixQuirk::ALLOW_RDRAND:
+      Generator::allow_rdrand_start = (app_pc)arg2;
+      Generator::allow_rdrand_end = (app_pc)arg3;
+      break;
+    case RemixQuirk::LSL_GDT_ENTRY_PER_CPU_VALUE:
+      Generator::lsl_GDT_ENTRY_PER_CPU_value = (uintptr_t)arg2;
+      Generator::lsl_GDT_ENTRY_PER_CPU_value_set = true;
+      break;
+    default:
+      remix_abort("Unknown quirk %d %x %x", quirk, arg2, arg3);
+      break;
   }
-
-  if (quirk == RemixQuirk::ALLOW_RDRAND) {
-    Generator::allow_rdrand_start = (app_pc)arg2;
-    Generator::allow_rdrand_end = (app_pc)arg3;
-    return;
-  }
-
-  remix_abort("Unknown quirk %d %x %x", quirk, arg2, arg3);
 }
 
 REMIX_TARGET_END

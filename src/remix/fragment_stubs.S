@@ -479,6 +479,25 @@ fun: \
         END_FUNCTION(xgetbv_stub)
 
 
+        /* On entry, %r8d is the LSL input operand, %r9 is the value to use for
+           GDT_ENTRY_PER_CPU and %r10 is the return address.
+           On exit, %r8 is the lsl result and %r11 is trashed. */
+        BEGIN_FUNCTION(lsl_stub)
+        SAVE_FLAGS()
+        cmp $0x7b,%r8d   /* __PER_CPU_SEG */
+        jne 1f
+        RESTORE_FLAGS()
+        lsl %r8,%r8    /* only to set ZF */
+        mov %r9,%r8
+        jmp *%r10
+1:
+        /* Restore flags now since we want to set ZF */
+        RESTORE_FLAGS()
+        lsl %r8,%r8
+        jmp *%r10
+        END_FUNCTION(lsl_stub)
+
+
         /* On entry, return address is in %r11. The address of the tracee XSAVE
          * region is in %r8. %r9 contains the xsave family instruction opcode.
          * %r10 is destroyed.
@@ -497,6 +516,7 @@ fun: \
         mov %r10,%rsp
         jmp *%r11
         END_FUNCTION(handle_xsave_stub)
+
 
         /* On entry, %xmm0 is the value to correct, %r8 is the emulation table to use,
            %r10 is the return address.

@@ -345,6 +345,12 @@ RemixModule::RemixModule(ReplayTask* t, const MemoryRange& mem,
                                  record.out.eax, record.out.ebx, record.out.ecx);
       }
     }
+    int32_t bound_cpu = t->trace_reader().bound_to_cpu();
+    int32_t node_id = t->trace_reader().node_id();
+    if (node_id >= 0 && bound_cpu >= 0) {
+      uint32_t lsl_value = (node_id << 12) | bound_cpu;
+      notify_remix_apply_quirk(t, RemixQuirk::LSL_GDT_ENTRY_PER_CPU_VALUE, lsl_value);
+    }
   } else {
     init_cookie = 0;
   }

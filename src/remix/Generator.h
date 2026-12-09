@@ -235,6 +235,7 @@ public:
   void emit_pushf(opnd_size_t operand_size);
   void emit_xgetbv();
   void emit_rdrand(app_pc pc);
+  void emit_lsl(app_pc pc);
   void emit_load_linear_address(opnd_t operand, Reg64 dest, Reg64 tmp);
   void emit_xsave_wrapper();
   /* Trashes all of R8-R11 */
@@ -431,6 +432,8 @@ protected:
   static app_pc allow_rdrand_start;
   static app_pc allow_rdrand_end;
   static const uintptr_t rdrand_return_value;
+  static uint32_t lsl_GDT_ENTRY_PER_CPU_value;
+  static bool lsl_GDT_ENTRY_PER_CPU_value_set;
   // True if XACQUIRE/XRELEASE have ever been seen.
   static bool seen_hle;
 
