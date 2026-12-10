@@ -28,6 +28,7 @@ rr development is sponsored by [Pernosco](https://pernos.co) and was originated 
 
 # AI usage policy
 
-When submitting issues or PRs, please clearly indicate how LLMs were used. Issues or PRs which appear LLM-generated but carry no such indications may be closed without comment.
+When submitting issues or PRs, please clearly indicate how LLMs were used. Issues or PRs which appear LLM-generated but carry no such indications may be closed without comment. When submitting PRs for review, the submitter must be human and take full responsibility for understanding the changes, regardless of how LLMs were used.
 
-When submitting PRs for review, the submitter must be human and take full responsibility for understanding the changes, regardless of how LLMs were used.
+rr is not "vibe coded"; all changes are either human-authored or human-reviewed (or both) before merging, whether they come from maintainers or other contributors.
+
