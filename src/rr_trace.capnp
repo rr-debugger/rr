@@ -221,6 +221,8 @@ struct MMap {
   extraFds @17 :List(RemoteFd);
   # True if the mapped fd was read-only and should not be monitored
   skipMonitoringMappedFd @18 :Bool;
+  # True if this is a page of Monkeypatcher stubs
+  isPatchStubs @19 :Bool;
 }
 
 # The 'tasks' file is a sequence of these.

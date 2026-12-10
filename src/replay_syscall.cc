@@ -537,6 +537,11 @@ static void process_execve(ReplayTask* t, const TraceFrame& trace_frame,
     // Now map in all the mappings that we recorded from the real exec.
     for (ssize_t i = 1; i < ssize_t(kms.size()) - (have_scratch ? 1 : 0); ++i) {
       restore_mapped_region(t, remote, kms[i], datas[i]);
+      if (datas[i].is_patch_stubs) {
+        // Monkeypatcher allocated this page right after the exec.
+        t->vm()->mapping_flags_of(kms[i].start()) |=
+            AddressSpace::Mapping::IS_PATCH_STUBS;
+      }
     }
   }
 

@@ -122,6 +122,14 @@ public:
                         MmapMode mode);
 
   /**
+   * Allocate an extended jump page close to the rr page and rr VDSO page,
+   * so syscalls in the rr VDSO can always be patched. We do this immediately
+   * after exec, before the tracee (or chaos mode) can map anything around
+   * the rr page that would make it impossible to allocate one later.
+   */
+  void allocate_rr_vdso_extended_jump_page(RecordTask* t);
+
+  /**
    * The list of pages we've allocated to hold our extended jumps.
    */
   struct ExtendedJumpPage {

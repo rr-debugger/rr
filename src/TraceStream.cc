@@ -1026,6 +1026,7 @@ TraceWriter::RecordInTrace TraceWriter::write_mapped_region(
     e.setFd(r.fd);
   }
   map.setSkipMonitoringMappedFd(skip_monitoring_mapped_fd);
+  map.setIsPatchStubs(origin == PATCH_MAPPING);
   auto src = map.getSource();
   string backing_file_name;
 
@@ -1152,6 +1153,7 @@ void TraceWriter::write_mapped_region_to_alternative_stream(
     e.setFd(r.fd);
   }
   map.setSkipMonitoringMappedFd(skip_monitoring_mapped_fd);
+  map.setIsPatchStubs(data.is_patch_stubs);
   auto src = map.getSource();
   switch (data.source) {
     case TraceReader::SOURCE_ZERO:
@@ -1211,6 +1213,7 @@ KernelMapping TraceReader::read_mapped_region(MappedData* data, bool* found,
     }
     data->data_offset_bytes = 0;
     data->file_size_bytes = map.getStatSize();
+    data->is_patch_stubs = map.getIsPatchStubs();
     if (extra_fds) {
       const auto& fds = map.getExtraFds();
       for (size_t i = 0; i < fds.size(); ++i) {

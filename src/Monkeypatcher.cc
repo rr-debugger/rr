@@ -209,6 +209,77 @@ void substitute_extended_jump<X64TrapInstructionStubExtendedJump>(
 }
 
 /**
+ * Find space for a new extended jump page, starting the search at |after|.
+ * Returns null if there's no space.
+ */
+static remote_ptr<uint8_t> find_extended_jump_page_addr(RecordTask* t,
+                                                        remote_ptr<void> after) {
+  // We're looking for a gap of three pages --- one page to allocate and
+  // a page on each side as a guard page.
+  uint32_t required_space = 3 * page_size();
+  remote_ptr<void> free_mem = t->vm()->find_free_memory(t, required_space, after);
+  if (!free_mem) {
+    LOG(debug) << "Can't find free memory anywhere after " << after;
+    return nullptr;
+  }
+  return (free_mem + page_size()).cast<uint8_t>();
+}
+
+/**
+ * Map a new extended jump page at |addr|, record the mapping in the trace
+ * and add it to |pages|. Returns the new page, or null if the mmap failed.
+ */
+static Monkeypatcher::ExtendedJumpPage* map_extended_jump_page(
+    RecordTask* t, vector<Monkeypatcher::ExtendedJumpPage>& pages,
+    remote_ptr<uint8_t> addr) {
+  {
+    AutoRemoteSyscalls remote(t);
+    int prot = PROT_READ | PROT_EXEC;
+    int flags = MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE;
+    auto ret = remote.mmap_syscall_if_alive(addr, page_size(), prot, flags, -1, 0);
+    if (!ret) {
+      // The tracee died, or the mmap failed. The mmap can fail with ENOMEM
+      // if the tracee has lowered its RLIMIT_AS below its current address
+      // space size, e.g. in a forked child about to exec. Just don't patch.
+      LOG(debug) << "Can't allocate stub page";
+      return nullptr;
+    }
+    KernelMapping recorded(addr, addr + page_size(), string(),
+                           KernelMapping::NO_DEVICE, KernelMapping::NO_INODE,
+                           prot, flags);
+    t->vm()->map(t, addr, page_size(), prot, flags, 0, string(),
+                 KernelMapping::NO_DEVICE, KernelMapping::NO_INODE, nullptr,
+                 &recorded);
+    t->vm()->mapping_flags_of(addr) |= AddressSpace::Mapping::IS_PATCH_STUBS;
+    t->trace_writer().write_mapped_region(t, recorded, recorded.fake_stat(),
+                                          recorded.fsname(),
+                                          vector<TraceRemoteFd>(),
+                                          TraceWriter::PATCH_MAPPING);
+  }
+
+  pages.push_back(Monkeypatcher::ExtendedJumpPage(addr));
+  return &pages.back();
+}
+
+void Monkeypatcher::allocate_rr_vdso_extended_jump_page(RecordTask* t) {
+  // Search upwards from the start of the rr VDSO page. The first gap
+  // will normally be immediately after the preload thread-locals page.
+  remote_ptr<void> rr_vdso =
+      AddressSpace::rr_page_start() - PRELOAD_LIBRARY_PAGE_SIZE;
+  if (!t->vm()->has_mapping(rr_vdso) ||
+      !(t->vm()->mapping_flags_of(rr_vdso) &
+        AddressSpace::Mapping::IS_RR_VDSO_PAGE)) {
+    return;
+  }
+  remote_ptr<uint8_t> addr =
+      find_extended_jump_page_addr(t, t->vm()->mapping_of(rr_vdso).map.start());
+  if (!addr) {
+    return;
+  }
+  map_extended_jump_page(t, extended_jump_pages, addr);
+}
+
+/**
  * Allocate an extended jump in an extended jump page and return its address.
  * The resulting address must be within 2G of from_end, and the instruction
  * there must jump to to_start.
@@ -229,52 +300,21 @@ static remote_ptr<uint8_t> allocate_extended_jump_x86ish(
   }
 
   if (!page) {
-    // We're looking for a gap of three pages --- one page to allocate and
-    // a page on each side as a guard page.
-    uint32_t required_space = 3 * page_size();
-    remote_ptr<void> free_mem =
-        t->vm()->find_free_memory(t, required_space,
-                                  // Find free space after the patch site.
-                                  t->vm()->mapping_of(from_end).map.start());
-    if (!free_mem) {
-      LOG(debug) << "Can't find free memory anywhere after the jump";
+    remote_ptr<uint8_t> addr = find_extended_jump_page_addr(
+        // Find free space after the patch site.
+        t, t->vm()->mapping_of(from_end).map.start());
+    if (!addr) {
       return nullptr;
     }
-
-    remote_ptr<uint8_t> addr = (free_mem + page_size()).cast<uint8_t>();
     int64_t offset = addr - from_end;
     if ((int32_t)offset != offset) {
       LOG(debug) << "Can't find space close enough for the jump";
       return nullptr;
     }
-
-    {
-      AutoRemoteSyscalls remote(t);
-      int prot = PROT_READ | PROT_EXEC;
-      int flags = MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE;
-      auto ret = remote.mmap_syscall_if_alive(addr, page_size(), prot, flags, -1, 0);
-      if (!ret) {
-        // The tracee died, or the mmap failed. The mmap can fail with ENOMEM
-        // if the tracee has lowered its RLIMIT_AS below its current address
-        // space size, e.g. in a forked child about to exec. Just don't patch.
-        LOG(debug) << "Can't allocate stub page";
-        return nullptr;
-      }
-      KernelMapping recorded(addr, addr + page_size(), string(),
-                             KernelMapping::NO_DEVICE, KernelMapping::NO_INODE,
-                             prot, flags);
-      t->vm()->map(t, addr, page_size(), prot, flags, 0, string(),
-                   KernelMapping::NO_DEVICE, KernelMapping::NO_INODE, nullptr,
-                   &recorded);
-      t->vm()->mapping_flags_of(addr) |= AddressSpace::Mapping::IS_PATCH_STUBS;
-      t->trace_writer().write_mapped_region(t, recorded, recorded.fake_stat(),
-                                            recorded.fsname(),
-                                            vector<TraceRemoteFd>(),
-                                            TraceWriter::PATCH_MAPPING);
+    page = map_extended_jump_page(t, pages, addr);
+    if (!page) {
+      return nullptr;
     }
-
-    pages.push_back(Monkeypatcher::ExtendedJumpPage(addr));
-    page = &pages.back();
   }
 
   remote_ptr<uint8_t> jump_addr = page->addr + page->allocated;
@@ -405,52 +445,21 @@ static remote_ptr<uint8_t> allocate_extended_jump_aarch64(
   }
 
   if (!page) {
-    // We're looking for a gap of three pages --- one page to allocate and
-    // a page on each side as a guard page.
-    uint32_t required_space = 3 * page_size();
-    remote_ptr<void> free_mem =
-        t->vm()->find_free_memory(t, required_space,
-                                  // Find free space after the patch site.
-                                  t->vm()->mapping_of(svc_ip).map.start());
-    if (!free_mem) {
-      LOG(debug) << "Can't find free memory anywhere after the jump";
+    remote_ptr<uint8_t> addr = find_extended_jump_page_addr(
+        // Find free space after the patch site.
+        t, t->vm()->mapping_of(svc_ip).map.start());
+    if (!addr) {
       return nullptr;
     }
-
-    remote_ptr<uint8_t> addr = (free_mem + page_size()).cast<uint8_t>();
     int64_t offset = addr - svc_ip;
     if (offset > patch_offset_max || offset < patch_offset_min) {
       LOG(debug) << "Can't find space close enough for the jump";
       return nullptr;
     }
-
-    {
-      AutoRemoteSyscalls remote(t);
-      int prot = PROT_READ | PROT_EXEC;
-      int flags = MAP_ANONYMOUS | MAP_FIXED | MAP_PRIVATE;
-      auto ret = remote.mmap_syscall_if_alive(addr, page_size(), prot, flags, -1, 0);
-      if (!ret) {
-        // The tracee died, or the mmap failed. The mmap can fail with ENOMEM
-        // if the tracee has lowered its RLIMIT_AS below its current address
-        // space size, e.g. in a forked child about to exec. Just don't patch.
-        LOG(debug) << "Can't allocate stub page";
-        return nullptr;
-      }
-      KernelMapping recorded(addr, addr + page_size(), string(),
-                             KernelMapping::NO_DEVICE, KernelMapping::NO_INODE,
-                             prot, flags);
-      t->vm()->map(t, addr, page_size(), prot, flags, 0, string(),
-                   KernelMapping::NO_DEVICE, KernelMapping::NO_INODE, nullptr,
-                   &recorded);
-      t->vm()->mapping_flags_of(addr) |= AddressSpace::Mapping::IS_PATCH_STUBS;
-      t->trace_writer().write_mapped_region(t, recorded, recorded.fake_stat(),
-                                            recorded.fsname(),
-                                            vector<TraceRemoteFd>(),
-                                            TraceWriter::PATCH_MAPPING);
+    page = map_extended_jump_page(t, pages, addr);
+    if (!page) {
+      return nullptr;
     }
-
-    pages.push_back(Monkeypatcher::ExtendedJumpPage(addr));
-    page = &pages.back();
   }
 
   remote_ptr<uint8_t> jump_addr = page->addr + page->allocated;
@@ -1549,6 +1558,10 @@ void patch_at_preload_init_arch<ARM64Arch>(RecordTask* t,
 void Monkeypatcher::patch_after_exec(RecordTask* t) {
   ASSERT(t, 1 == t->vm()->task_set().size())
       << "Can't have multiple threads immediately after exec!";
+
+  if (t->session().use_syscall_buffer()) {
+    allocate_rr_vdso_extended_jump_page(t);
+  }
 
   RR_ARCH_FUNCTION(patch_after_exec_arch, t->arch(), t, *this);
 }

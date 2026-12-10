@@ -120,6 +120,8 @@ public:
     size_t data_offset_bytes;
     /** Original size of mapped file. */
     size_t file_size_bytes;
+    /** True if this is a page of Monkeypatcher stubs. */
+    bool is_patch_stubs = false;
   };
 
 protected:
