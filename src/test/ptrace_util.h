@@ -92,7 +92,7 @@ void ptrace_setregs(pid_t child, struct user_regs_struct *regs) {
 /* Hardware breakpoint and watchpoint slots. On x86 the debug registers
    DR0-DR3 hold both kinds. aarch64 has separate slots for execute
    breakpoints (NT_ARM_HW_BREAK) and watchpoints (NT_ARM_HW_WATCH). */
-enum { HW_EXEC, HW_WRITE, HW_RW };
+enum HwType { HW_EXEC, HW_WRITE, HW_RW };
 
 #if defined(__i386__) || defined(__x86_64__)
 static size_t x86_debug_reg_offset(int i) {
@@ -113,13 +113,14 @@ uintptr_t ptrace_peek_x86_debug_reg(pid_t child, int i) {
   return value;
 }
 
-int ptrace_hw_slots(pid_t child, int type) {
+int ptrace_hw_slots(pid_t child, enum HwType type) {
   (void)child;
   (void)type;
   return 4;
 }
 
-void ptrace_set_hw_slot(pid_t child, int i, int type, uintptr_t addr, int len) {
+void ptrace_set_hw_slot(pid_t child, int i, enum HwType type, uintptr_t addr,
+                        int len) {
   static const int dr7_type[] = { 0, 1, 3 };
   int dr7_len = type == HW_EXEC ? 0 : len == 8 ? 2 : len - 1;
   uintptr_t dr7 = ptrace_peek_x86_debug_reg(child, 7) &
@@ -166,7 +167,7 @@ struct hw_debug_state {
 #define HW_CTRL(type, byte_mask) (1 | 2 << 1 | (type) << 3 | (byte_mask) << 5)
 #define HW_CTRL_ENABLED 1
 
-static int hw_regset(int type) {
+static int hw_regset(enum HwType type) {
   return type == HW_EXEC ? NT_ARM_HW_BREAK : NT_ARM_HW_WATCH;
 }
 
@@ -183,13 +184,14 @@ long ptrace_set_hw_state(pid_t child, int regset, struct hw_debug_state* state,
   return ptrace(PTRACE_SETREGSET, child, (void*)(long)regset, &iov);
 }
 
-int ptrace_hw_slots(pid_t child, int type) {
+int ptrace_hw_slots(pid_t child, enum HwType type) {
   struct hw_debug_state state;
   ptrace_get_hw_state(child, hw_regset(type), &state);
   return state.dbg_info & 0xff;
 }
 
-void ptrace_set_hw_slot(pid_t child, int i, int type, uintptr_t addr, int len) {
+void ptrace_set_hw_slot(pid_t child, int i, enum HwType type, uintptr_t addr,
+                        int len) {
   struct hw_debug_state state;
   int offset = type == HW_EXEC ? 0 : addr & 7;
   ptrace_get_hw_state(child, hw_regset(type), &state);
