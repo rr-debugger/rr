@@ -77,8 +77,8 @@ public:
     PT_DISABLE,
     PT_ENABLE
   };
-  // `cpu_binding` must be `UNBOUND` or `SPECIFIED_CORE`.
-  PerfCounters(pid_t tid, BindCPU cpu_binding, TicksSemantics ticks_semantics,
+  // If 'bound_cpu' < 0 the task is unbound.
+  PerfCounters(pid_t tid, int bound_cpu, TicksSemantics ticks_semantics,
                Enabled enabled, IntelPTEnabled enable_pt);
   ~PerfCounters() { close(); }
 

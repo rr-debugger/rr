@@ -29,11 +29,10 @@ class ReplaySession;
  */
 class DiversionSession final : public Session {
 public:
-  DiversionSession(BindCPU cpu_binding);
+  DiversionSession(int bound_cpu);
+  ~DiversionSession();
 
   typedef std::shared_ptr<DiversionSession> shr_ptr;
-
-  ~DiversionSession();
 
   EmuFs& emufs() const { return *emu_fs; }
 
@@ -54,7 +53,6 @@ public:
                                  int signal_to_deliver = 0);
 
   virtual DiversionSession* as_diversion() override { return this; }
-  virtual BindCPU cpu_binding() const override { return cpu_binding_; }
 
   void set_tracee_fd_number(int fd_number) { tracee_socket_fd_number = fd_number; }
   void on_create(Task *t) override { this->Session::on_create(t); }
@@ -66,7 +64,6 @@ private:
 
   std::shared_ptr<EmuFs> emu_fs;
   uint64_t fake_timer_counter;
-  BindCPU cpu_binding_;
 };
 
 } // namespace rr

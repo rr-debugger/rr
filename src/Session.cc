@@ -56,7 +56,8 @@ struct Session::CloneCompletion {
 };
 
 Session::Session()
-    : tracee_socket(make_shared<ScopedFd>()),
+    : bound_cpu_(-1),
+      tracee_socket(make_shared<ScopedFd>()),
       tracee_socket_receiver(make_shared<ScopedFd>()),
       tracee_socket_fd_number(0),
       next_task_serial_(1),
@@ -82,7 +83,8 @@ Session::~Session() {
 }
 
 Session::Session(const Session& other)
-    : statistics_(other.statistics_),
+    : bound_cpu_(other.bound_cpu_),
+      statistics_(other.statistics_),
       tracee_socket(other.tracee_socket),
       tracee_socket_receiver(other.tracee_socket_receiver),
       tracee_socket_fd_number(other.tracee_socket_fd_number),
@@ -794,52 +796,6 @@ void Session::copy_state_to(Session& dest, EmuFs& emu_fs, EmuFs& dest_emu_fs) {
 
 bool Session::has_cpuid_faulting() {
   return !Flags::get().disable_cpuid_faulting && cpuid_faulting_works();
-}
-
-BindCPU Session::cpu_binding() const {
-  int binding = const_cast<Session*>(this)->trace_stream()->bound_to_cpu();
-  if (binding < 0) {
-    return BindCPU(BindCPU::UNBOUND);
-  }
-  return BindCPU(binding);
-}
-
-void Session::do_bind_cpu() {
-  if (intel_pt_) {
-    PerfCounters::start_pt_copy_thread();
-  }
-
-  // Ensure initial affinity is initialized.
-  const CPUs& cpus = CPUs::get();
-  BindCPU binding = this->cpu_binding();
-  if (binding.mode == BindCPU::SPECIFIED_CORE) {
-    // Set CPU affinity now, after we've created any helper threads
-    // (so they aren't affected), but before we create any
-    // tracees (so they are all affected).
-    // Note that we're binding rr itself to the same CPU as the
-    // tracees, since this seems to help performance.
-    if (!cpus.set_affinity_to_cpu(binding.specified_core)) {
-      if (has_cpuid_faulting() && !is_recording()) {
-        // We can replay on any CPU.
-        int cpu_index = choose_cpu(BindCPU(BindCPU::ANY), cpu_lock);
-        if (!cpus.set_affinity_to_cpu(cpu_index)) {
-          FATAL() << "Can't bind to requested CPU " << cpu_index
-                  << " even after we re-selected it";
-        }
-        LOG(warn) << "Bound to CPU " << cpu_index
-                  << "instead of selected " << trace_stream()->bound_to_cpu()
-                  << "because the latter is not available;\n"
-                  << "Hoping tracee doesn't use LSL instruction!";
-        trace_stream()->set_bound_cpu(cpu_index);
-      } else {
-        FATAL() << "Can't bind to requested CPU " << binding.specified_core
-                << ", and CPUID faulting not available";
-      }
-    } else if (!is_recording()) {
-      // Make sure to mark this CPU as in use in the cpu_lock.
-      (void)choose_cpu(binding, cpu_lock);
-    }
-  }
 }
 
 bool Session::mark_stdio() const {

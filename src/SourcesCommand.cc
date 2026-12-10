@@ -1363,7 +1363,7 @@ int SourcesCommand::run(vector<string>& args) {
     flags.redirect_stdio = false;
     flags.share_private_mappings = false;
     flags.replay_stops_at_first_execve = true;
-    flags.cpu_unbound = true;
+    flags.bind_cpu = BindCPU(BindCPU::UNBOUND);
 
     ReplaySession::shr_ptr replay_session = ReplaySession::create(trace_dir, flags);
     while (true) {

@@ -86,8 +86,8 @@ struct RerunFlags {
   string export_checkpoints_socket;
   FrameTime export_checkpoints_event;
   int export_checkpoints_count;
+  BindCPU bind_cpu;
   bool raw;
-  bool cpu_unbound;
   bool use_remix;
 
   RerunFlags()
@@ -95,8 +95,8 @@ struct RerunFlags {
         trace_end(numeric_limits<decltype(trace_end)>::max()),
         export_checkpoints_event(0),
         export_checkpoints_count(0),
+        bind_cpu(BindCPU::RECORDED_CORE),
         raw(false),
-        cpu_unbound(false),
         use_remix(false) {}
 };
 
@@ -166,7 +166,7 @@ static bool parse_rerun_arg(vector<string>& args, RerunFlags& flags) {
       flags.trace_start = opt.int_value;
       break;
     case 'u':
-      flags.cpu_unbound = true;
+      flags.bind_cpu = BindCPU(BindCPU::UNBOUND);
       break;
     case 'x':
       flags.use_remix = true;
@@ -247,7 +247,12 @@ static ReplaySession::Flags session_flags(const RerunFlags& flags) {
   ReplaySession::Flags result;
   result.redirect_stdio = false;
   result.share_private_mappings = false;
-  result.cpu_unbound = flags.cpu_unbound || flags.use_remix;
+  result.bind_cpu = flags.bind_cpu;
+  if (result.bind_cpu.mode == BindCPU::RECORDED_CORE && flags.use_remix) {
+    // Relax that, just bind to any core. We still want to bind so rr and the tracees run
+    // on the same core.
+    result.bind_cpu = BindCPU(BindCPU::ANY);
+  }
   result.transient_errors_fatal = flags.use_remix;
   result.always_remix = flags.use_remix;
   return result;

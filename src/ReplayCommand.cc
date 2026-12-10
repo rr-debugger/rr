@@ -10,6 +10,7 @@
 #include <limits>
 
 #include "Command.h"
+#include "CPUs.h"
 #include "Flags.h"
 #include "GdbServer.h"
 #include "RemixModule.h"
@@ -71,6 +72,9 @@ ReplayCommand ReplayCommand::singleton(
     "                             to run on the CPU stored in the trace.\n"
     "                             Note that this may diverge from the recording\n"
     "                             in some cases.\n"
+    "  --bind-to-cpu=<CORE>       Bind to a CPU core. <CORE> can be 'any',\n"
+    "                             'p-core', or a specific number. The default is\n"
+    "                             the core the trace was recorded on.\n"
     "  --intel-pt-start-checking-event   verify control flow using Intel PT\n"
     "                             (used for debugging rr)\n"
     "  -x, --gdb-x=<FILE>         execute gdb commands from <FILE>\n"
@@ -123,11 +127,10 @@ struct ReplayFlags {
   // Specify a custom gdb binary with -d
   string gdb_binary_file_path;
 
+  BindCPU bind_cpu;
+
   /* When true, echo tracee stdout/stderr writes to console. */
   bool redirect;
-
-  /* When true, do not bind to the CPU stored in the trace file. */
-  bool cpu_unbound;
 
   /* When true, use remix */
   bool use_remix;
@@ -158,8 +161,8 @@ struct ReplayFlags {
         dbg_port(-1),
         keep_listening(false),
         gdb_binary_file_path("gdb"),
+        bind_cpu(BindCPU::RECORDED_CORE),
         redirect(true),
-        cpu_unbound(false),
         use_remix(false),
         share_private_mappings(false),
         retry_transient_errors(false),
@@ -197,6 +200,7 @@ static bool parse_replay_arg(vector<string>& args, ReplayFlags& flags) {
     { 5, "intel-pt-start-checking-event", HAS_PARAMETER },
     { 6, "retry-transient-errors", NO_PARAMETER },
     { 7, "remix", NO_PARAMETER },
+    { 8, "bind-to-cpu", HAS_PARAMETER },
   };
   ParsedOption opt;
   if (!Command::parse_option(args, options, &opt)) {
@@ -269,7 +273,7 @@ static bool parse_replay_arg(vector<string>& args, ReplayFlags& flags) {
       flags.singlestep_to_event = opt.int_value;
       break;
     case 'u':
-      flags.cpu_unbound = true;
+      flags.bind_cpu = BindCPU(BindCPU::UNBOUND);
       break;
     case 'x':
       flags.gdb_options.push_back("-x");
@@ -304,6 +308,18 @@ static bool parse_replay_arg(vector<string>& args, ReplayFlags& flags) {
       break;
     case 7:
       flags.use_remix = true;
+      break;
+    case 8:
+      if (opt.value == "any") {
+        flags.bind_cpu = BindCPU(BindCPU::ANY);
+      } else if (opt.value == "p-core") {
+        flags.bind_cpu = BindCPU(BindCPU::PREFER_PERF_CORE);
+      } else {
+        if (!opt.verify_valid_int(0, INT32_MAX)) {
+          return false;
+        }
+        flags.bind_cpu = BindCPU(opt.int_value);
+      }
       break;
     default:
       DEBUG_ASSERT(0 && "Unknown option");
@@ -374,7 +390,12 @@ static ReplaySession::Flags session_flags(const ReplayFlags& flags, bool can_ret
   result.redirect_stdio = flags.redirect;
   result.redirect_stdio_file = flags.tty;
   result.share_private_mappings = flags.share_private_mappings;
-  result.cpu_unbound = flags.cpu_unbound || flags.use_remix;
+  result.bind_cpu = flags.bind_cpu;
+  if (result.bind_cpu.mode == BindCPU::RECORDED_CORE && flags.use_remix) {
+    // Relax that, just bind to any core. We still want to bind so rr and the tracees run
+    // on the same core.
+    result.bind_cpu = BindCPU(BindCPU::ANY);
+  }
   result.intel_pt_start_checking_event = flags.intel_pt_start_checking_event;
   result.transient_errors_fatal = (!can_retry_transient_errors || !flags.retry_transient_errors) && !flags.use_remix;
   result.always_remix = flags.use_remix;

@@ -300,6 +300,9 @@ ReplaySession::ReplaySession(const std::string& dir, const Flags& flags)
   }
 
   set_intel_pt_enabled(flags.intel_pt_start_checking_event >= 0);
+  if (intel_pt_enabled()) {
+    PerfCounters::start_pt_copy_thread();
+  }
 
   check_virtual_address_size();
 
@@ -312,6 +315,41 @@ ReplaySession::ReplaySession(const std::string& dir, const Flags& flags)
       CLEAN_FATAL() << "This trace was recorded on a CPU determined to be improperly configured " <<
         "but rr's automated checks were overridden by the user. If you really want to " <<
         "replay this trace override those checks again with -F";
+    }
+  }
+
+  if (flags_.bind_cpu.mode == BindCPU::RECORDED_CORE) {
+    bound_cpu_ = trace_in.bound_to_cpu();
+    if (bound_cpu_ < 0) {
+      bound_cpu_ = choose_cpu(BindCPU(BindCPU::PREFER_PERF_CORE), cpu_lock);
+    }
+  } else {
+    bound_cpu_ = choose_cpu(flags_.bind_cpu, cpu_lock);
+  }
+  // Ensure initial affinity is initialized before binding.
+  const CPUs& cpus = CPUs::get();
+  if (bound_cpu_ >= 0) {
+    if (!cpus.set_affinity_to_cpu(bound_cpu_)) {
+      if (flags_.bind_cpu.mode == BindCPU::RECORDED_CORE &&
+          (has_cpuid_faulting() || flags_.always_remix)) {
+        // We can replay on any CPU.
+        int new_cpu = choose_cpu(BindCPU(BindCPU::ANY), cpu_lock);
+        if (!cpus.set_affinity_to_cpu(new_cpu)) {
+          FATAL() << "Can't bind to requested CPU " << new_cpu
+                  << " even after we re-selected it";
+        }
+        LOG(warn) << "Bound to CPU " << new_cpu
+                  << " instead of selected " << bound_cpu_
+                  << " because the latter is not available";
+        bound_cpu_ = new_cpu;
+      } else {
+        FATAL() << "Can't bind to requested CPU " << bound_cpu_
+                << ", and CPUID faulting not available";
+      }
+    }
+    if (!cpu_lock.is_open()) {
+      // If we bound to the trace's core, note that in the CPU lock.
+      choose_cpu(BindCPU(bound_cpu_), cpu_lock);
     }
   }
 }
@@ -444,7 +482,7 @@ DiversionSession::shr_ptr ReplaySession::clone_diversion() {
   LOG(debug) << "Deepforking ReplaySession " << this
              << " to DiversionSession...";
 
-  DiversionSession::shr_ptr session(new DiversionSession(cpu_binding()));
+  DiversionSession::shr_ptr session(new DiversionSession(bound_cpu_));
   session->ticks_semantics_ = ticks_semantics_;
   session->tracee_socket = tracee_socket;
   session->tracee_socket_fd_number = tracee_socket_fd_number;
@@ -473,8 +511,6 @@ Task* ReplaySession::new_task(pid_t tid, pid_t rec_tid, uint32_t serial,
   string exe_path;
   vector<string> argv;
   vector<string> env;
-
-  session->do_bind_cpu();
   ScopedFd error_fd = session->create_spawn_task_error_pipe();
   // The first frame (which the constructor has read already) is the
   // initial task's. It may be the only one: when the task was killed
@@ -488,13 +524,6 @@ Task* ReplaySession::new_task(pid_t tid, pid_t rec_tid, uint32_t serial,
   session->on_create(t);
 
   return session;
-}
-
-BindCPU ReplaySession::cpu_binding() const {
-  if (flags_.cpu_unbound) {
-    return BindCPU(BindCPU::UNBOUND);
-  }
-  return Session::cpu_binding();
 }
 
 void ReplaySession::advance_to_next_trace_frame() {

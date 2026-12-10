@@ -76,7 +76,7 @@ Task::Task(Session& session, pid_t _tid, pid_t _rec_tid, uint32_t serial,
       // This will be initialized when the syscall buffer is.
       cloned_file_data_fd_child(-1),
       hpc(session.using_perf_counters() ?
-          new PerfCounters(_tid, session.cpu_binding(),
+          new PerfCounters(_tid, session.bound_cpu(),
                            session.ticks_semantics(), session.need_performance_counters() ? PerfCounters::ENABLE
                            : PerfCounters::DISABLE,
                            session.intel_pt_enabled() ? PerfCounters::PT_ENABLE

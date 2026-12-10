@@ -256,26 +256,18 @@ public:
   struct Flags {
     Flags()
       : redirect_stdio(false)
+      , bind_cpu(BindCPU::RECORDED_CORE)
       , share_private_mappings(false)
       , replay_stops_at_first_execve(false)
-      , cpu_unbound(false)
       , transient_errors_fatal(false)
       , intel_pt_start_checking_event(-1)
       , always_remix(false) {}
     Flags(const Flags&) = default;
     bool redirect_stdio;
     std::string redirect_stdio_file;
+    BindCPU bind_cpu;
     bool share_private_mappings;
     bool replay_stops_at_first_execve;
-    /**
-     * Used to choose whether or not to try to bind to the CPU specified
-     * in the trace. Normally we will try to bind, so the "lsl" instruction
-     * used as a fast "get CPU index" will work correctly, but one can
-     * opt out of this. Opting out is important if you're going to run
-     * multiple replays of the same trace concurrently; you don't want to
-     * bind all those replays to the same CPU.
-     */
-    bool cpu_unbound;
     bool transient_errors_fatal;
     FrameTime intel_pt_start_checking_event;
     bool always_remix;
@@ -386,8 +378,6 @@ public:
   void unload_remix();
 
   bool remix_needs_xsave_emulation() const { return remix_needs_xsave_emulation_; }
-
-  virtual BindCPU cpu_binding() const override;
 
   bool has_trace_quirk(TraceReader::TraceQuirks quirk) { return trace_in.quirks() & quirk; }
 

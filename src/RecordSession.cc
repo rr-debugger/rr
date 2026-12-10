@@ -2814,8 +2814,23 @@ RecordSession::RecordSession(const std::string& exe_path,
     FATAL() << "RR_CALL_BASE is incorrect";
   }
 
-  trace_out.set_bound_cpu(choose_cpu(bind_cpu, cpu_lock));
-  do_bind_cpu();
+  bound_cpu_ = choose_cpu(bind_cpu, cpu_lock);
+  trace_out.set_bound_cpu(bound_cpu_);
+  // Ensure initial affinity is initialized before binding.
+  const CPUs& cpus = CPUs::get();
+  if (bound_cpu_ >= 0) {
+    // Set CPU affinity now, after we've created any helper threads
+    // (so they aren't affected), but before we create any
+    // tracees (so they are all affected).
+    // Note that we're binding rr itself to the same CPU as the
+    // tracees, since this helps performance. For one thing, modifying
+    // the address space of a task on the same CPU doesn't require IPIs.
+    if (!cpus.set_affinity_to_cpu(bound_cpu_)) {
+      FATAL() << "Can't bind to requested CPU " << bound_cpu_
+              << ", and CPUID faulting not available";
+    }
+  }
+
   ScopedFd error_fd = create_spawn_task_error_pipe();
   RecordTask* t = static_cast<RecordTask*>(
       Task::spawn(*this, error_fd, &tracee_socket_fd(),

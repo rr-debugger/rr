@@ -180,7 +180,10 @@ static bool parse_remix_arg(std::vector<std::string>& args, RemixFlags& flags) {
 static ReplaySession::Flags session_flags(const RemixFlags& flags, bool always_remix) {
   ReplaySession::Flags result;
   result.redirect_stdio = flags.redirect;
-  result.cpu_unbound = always_remix;
+  result.bind_cpu = BindCPU(BindCPU::RECORDED_CORE);
+  if (always_remix) {
+    result.bind_cpu = BindCPU(BindCPU::ANY);
+  }
   result.transient_errors_fatal = true;
   result.always_remix = always_remix;
   return result;

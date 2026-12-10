@@ -18,6 +18,8 @@ struct BindCPU {
     PREFER_PERF_CORE,
     // Bind to a specified core unconditionally.
     SPECIFIED_CORE,
+    // Bind to the core the trace was recorded on (replay only)
+    RECORDED_CORE,
     // Don't bind.
     UNBOUND,
   };

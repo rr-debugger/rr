@@ -377,9 +377,6 @@ public:
   TicksSemantics ticks_semantics() const { return ticks_semantics_; }
   virtual bool using_perf_counters() const { return true; }
 
-  // Must be `UNBOUND` or `SPECIFIED_CORE`.
-  virtual BindCPU cpu_binding() const;
-
   int syscall_number_for_rrcall_init_preload() const {
     return SYS_rrcall_init_preload - RR_CALL_BASE + rrcall_base_;
   }
@@ -414,9 +411,8 @@ public:
     return syscallbuf_hdr_size_;
   }
 
-  /* Bind the current process to the a CPU as specified in the session options
-     or trace */
-  void do_bind_cpu();
+  // Returns -1 if we're not bound to a CPU, otherwise the CPU number
+  int bound_cpu() const { return bound_cpu_; }
 
   const ThreadGroupMap& thread_group_map() const { return thread_group_map_; }
 
@@ -459,6 +455,8 @@ protected:
   ThreadGroupMap thread_group_map_;
 
   ScopedFd cpu_lock;
+  // -1 if not bound, otherwise the CPU number we're bound to.
+  int bound_cpu_;
 
   // If non-null, data required to finish initializing the tasks of this
   // session.
