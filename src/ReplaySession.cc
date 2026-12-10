@@ -319,6 +319,10 @@ ReplaySession::ReplaySession(const std::string& dir, const Flags& flags)
   }
 
   if (flags_.bind_cpu.mode == BindCPU::RECORDED_CORE) {
+    // We prefer to replay on the same core number that the trace was recorded
+    // on, if possible, because CPUID and LSL instructions can return the core
+    // number in a way that rr replay can't emulate, so in a few cases this is
+    // more likely to replay correctly.
     bound_cpu_ = trace_in.bound_to_cpu();
     if (bound_cpu_ < 0) {
       bound_cpu_ = choose_cpu(BindCPU(BindCPU::PREFER_PERF_CORE), cpu_lock);
