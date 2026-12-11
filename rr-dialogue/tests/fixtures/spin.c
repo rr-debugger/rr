@@ -3,11 +3,16 @@
 #include <stdlib.h>
 volatile long counter;
 int shared;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static void* worker(void* p) {
   for (int i = 0; i < 1000; i++) {
-    /* Atomic so that no update is lost, even if recording preempts a worker
-       mid-update: the tests expect shared to end at 10000. */
-    __atomic_fetch_add(&shared, (int)(long)p, __ATOMIC_RELAXED);
+    /* Locked so that no update is lost, even if recording preempts a worker
+       mid-update: the tests expect shared to end at 10000. Not an atomic
+       add, which on aarch64 can be a call to a libgcc helper, so a
+       watchpoint on shared would stop there instead of in worker. */
+    pthread_mutex_lock(&lock);
+    shared += (int)(long)p;
+    pthread_mutex_unlock(&lock);
     if (i % 100 == 0)
       printf("worker %ld i=%d\n", (long)p, i);
   }
