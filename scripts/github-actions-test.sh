@@ -20,7 +20,7 @@ ctest -j$halfproc --verbose
 STATUS=$?
 if [[ $STATUS != 0 ]]; then
   mkdir $GITHUB_WORKSPACE/failed-tests
-  cd /tmp
+  pushd /tmp
   rm rr-test-cpu-lock || true
   for dir in rr-test-*; do
     echo "Packing test /tmp/$dir"
@@ -28,6 +28,7 @@ if [[ $STATUS != 0 ]]; then
     tar zcf $GITHUB_WORKSPACE/failed-tests/$dir.tar.gz $dir
     rm -rf $dir
   done
+  popd
 fi
 
 # Uncomment to retrieve CTestCostData for git inclusion, filters out all times less than 10 seconds.
@@ -37,4 +38,10 @@ fi
 #  | sort > $GITHUB_WORKSPACE/failed-tests/rr-test-ctestcostdata.txt
 #STATUS=1  # to trigger artifacts creation, if all tests succeeded
 
-exit $STATUS
+if [[ $STATUS != 0 ]]; then
+  exit $STATUS
+fi
+
+cd ../rr-dialogue
+RR_DIALOGUE_RR=../obj/bin/rr cargo test
+exit $?

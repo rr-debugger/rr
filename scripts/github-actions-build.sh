@@ -13,7 +13,8 @@ fi
 
 sudo apt-get update -y
 sudo apt-get dist-upgrade -f -y
-sudo apt-get install -y $EXTRA_PACKAGES cmake g++ pkg-config zlib1g-dev git python-dev-is-python3 libacl1-dev ninja-build manpages-dev capnproto libcapnp-dev gdb lldb python3-pexpect libzstd1 libzstd-dev jq libc6-dbg
+sudo apt-get install -y $EXTRA_PACKAGES cmake g++ pkg-config zlib1g-dev git python-dev-is-python3 libacl1-dev ninja-build manpages-dev capnproto libcapnp-dev gdb lldb python3-pexpect libzstd1 libzstd-dev jq libc6-dbg rustup
+rustup default stable
 
 RR_CMAKE_OPTIONS=""
 if [ $REMIX == "true" ]; then
@@ -34,3 +35,6 @@ mkdir obj
 cd obj
 cmake -G Ninja -DCMAKE_BUILD_TYPE=DEBUG -Dstaticlibs=FALSE $RR_CMAKE_OPTIONS ..
 ninja
+
+cd ../rr-dialogue
+cargo build
