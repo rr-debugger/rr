@@ -87,6 +87,10 @@ static CpuMicroarch compute_cpu_microarch(const CPUID &cpuid) {
       return ARMCortexA55;
     case 0x001:
       return QualcommOryonX1;
+    case 0x002:
+      // Both the prime and the performance cores of the Snapdragon X2
+      // use this part number (they differ in the variant number).
+      return QualcommOryonX2;
     }
     break;
   case 0x61: // Apple
