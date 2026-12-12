@@ -1510,6 +1510,73 @@ void patch_after_exec_arch<X64Arch>(RecordTask* t, Monkeypatcher& patcher) {
   }
 }
 
+/**
+ * Outline atomics helpers (from libgcc's lse.S) all start with
+ *
+ *   adrp x16, __aarch64_have_lse_atomics
+ *   ldrb w16, [x16, :lo12:__aarch64_have_lse_atomics]
+ *   cbz  w16, <LL/SC implementation>
+ *
+ * `__aarch64_have_lse_atomics` is a hidden symbol so we can only find it by
+ * name if the file (or its debuginfo) has a `.symtab`, which distribution
+ * builds of ld.so often don't. Find it from the code instead and set it, so
+ * that the code that runs before the flag is initialized (in particular in
+ * the dynamic loader) doesn't use LL/SC.
+ */
+static void patch_aarch64_have_lse_atomics_by_scan(RecordTask* t) {
+  map<remote_ptr<void>, int> candidates;
+  for (const auto& m : t->vm()->maps()) {
+    auto& km = m.map;
+    if (!(km.prot() & PROT_EXEC) || !(km.prot() & PROT_READ) ||
+        km.fsname().empty() || km.fsname()[0] != '/' ||
+        (km.flags() & MAP_SHARED)) {
+      continue;
+    }
+    vector<uint32_t> code(km.size() / sizeof(uint32_t));
+    ssize_t nread = t->read_bytes_fallible(km.start(),
+                                           code.size() * sizeof(uint32_t),
+                                           code.data());
+    if (nread < (ssize_t)(3 * sizeof(uint32_t))) {
+      continue;
+    }
+    size_t ninsns = nread / sizeof(uint32_t);
+    for (size_t i = 0; i + 2 < ninsns; ++i) {
+      uint32_t adrp = code[i];
+      // adrp x16, ... ; ldrb w16, [x16, #imm] ; cbz w16, .+12
+      if ((adrp & 0x9f00001f) != 0x90000010 ||
+          (code[i + 1] & 0xffc003ff) != 0x39400210 ||
+          code[i + 2] != 0x34000070) {
+        continue;
+      }
+      int64_t imm = (int64_t)(((uint64_t)((adrp >> 5) & 0x7ffff) << 2) |
+                              ((adrp >> 29) & 3));
+      imm = (imm << 43) >> 43;
+      uint64_t pc = km.start().as_int() + i * sizeof(uint32_t);
+      uint64_t addr = (pc & ~(uint64_t)0xfff) + ((uint64_t)imm << 12) +
+                      ((code[i + 1] >> 10) & 0xfff);
+      ++candidates[remote_ptr<void>(addr)];
+    }
+  }
+  for (auto& c : candidates) {
+    // Every atomic operation has its own helper so there must be
+    // more than one user of the flag.
+    if (c.second < 2 || !t->vm()->has_mapping(c.first)) {
+      continue;
+    }
+    auto& km = t->vm()->mapping_of(c.first).map;
+    if (!(km.prot() & PROT_WRITE) || (km.flags() & MAP_SHARED)) {
+      continue;
+    }
+    bool ok = true;
+    static const char one = 1;
+    t->write_bytes_helper(c.first, sizeof(one), &one, &ok);
+    if (ok) {
+      LOG(debug) << "Set __aarch64_have_lse_atomics at " << c.first;
+      t->record_local(c.first, sizeof(one), &one);
+    }
+  }
+}
+
 template <>
 void patch_after_exec_arch<ARM64Arch>(RecordTask* t, Monkeypatcher& patcher) {
   setup_preload_library_path<ARM64Arch>(t);
@@ -1520,6 +1587,7 @@ void patch_after_exec_arch<ARM64Arch>(RecordTask* t, Monkeypatcher& patcher) {
     patcher.patch_after_mmap(t, km.start(), km.size(), km.file_offset_bytes(),
                              km.prot(), -1, Monkeypatcher::MMAP_EXEC);
   }
+  patch_aarch64_have_lse_atomics_by_scan(t);
 
   if (!t->vm()->has_vdso()) {
     patch_auxv_vdso(t, AT_SYSINFO_EHDR, AT_IGNORE);
