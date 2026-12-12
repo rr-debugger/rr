@@ -132,6 +132,7 @@ enum CpuMicroarch {
   ARMCortexA720,
   AmpereOne,
   QualcommOryonX1,
+  QualcommOryonX2,
   AppleM1Icestorm,
   AppleM1Firestorm,
   AppleM2Blizzard,
@@ -315,6 +316,10 @@ static const PmuConfig pmu_configs[] = {
   { AmpereOne, "AmpereOne", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
     "armv8_pmuv3_0", 0x11, -1, -1 },
   { QualcommOryonX1, "Qualcomm Oryon X1", 0x21, 0, 0x6F, 10000, PMU_TICKS_TAKEN_BRANCHES,
+    "armv8_pmuv3", 0x11, -1, -1 },
+  // STREX_SPEC (0x6F) and STREX_FAIL_SPEC (0x6E) always read zero on this
+  // core, so detect LL/SC usage by counting LDREX_SPEC (0x6C) instead.
+  { QualcommOryonX2, "Qualcomm Oryon X2", 0x21, 0, 0x6C, 10000, PMU_TICKS_TAKEN_BRANCHES,
     "armv8_pmuv3", 0x11, -1, -1 },
   { AppleM1Icestorm, "Apple M1 Icestorm", 0x90, 0, 0, 1000, PMU_TICKS_TAKEN_BRANCHES,
     "apple_icestorm_pmu", 0x8c, -1, -1 },
