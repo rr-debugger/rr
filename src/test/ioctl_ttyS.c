@@ -5,6 +5,7 @@
 
 int main(void) {
   int fd;
+  int ret;
   int* mbits;
   struct serial_icounter_struct* sicnt;
   int* lsr;
@@ -17,7 +18,14 @@ int main(void) {
   }
 
   ALLOCATE_GUARD(mbits, 'a');
-  test_assert(0 == ioctl(fd, TIOCMGET, mbits));
+  ret = ioctl(fd, TIOCMGET, mbits);
+  if (ret < 0 && errno == EIO) {
+    /* The device node exists but there is no UART behind it. */
+    atomic_puts("ttyS0 is not backed by hardware, aborting test");
+    atomic_puts("EXIT-SUCCESS");
+    return 0;
+  }
+  test_assert(0 == ret);
   VERIFY_GUARD(mbits);
   atomic_printf("TIOCMGET returned mbits=0x%x\n", *mbits);
   test_assert(0 == ioctl(fd, TIOCMSET, mbits));
