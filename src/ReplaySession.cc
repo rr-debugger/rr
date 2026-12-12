@@ -1909,6 +1909,19 @@ Completion ReplaySession::flush_syscallbuf(ReplayTask* t,
     }
   } else {
     if (t->stop_sig() == SIGTRAP) {
+      if (t->arch() == aarch64) {
+        // If we singlestepped onto a replay-assist trap, perform the replay
+        // assist now. `continue_or_step` only detects those when continuing.
+        // On AArch64 executing the trap instruction doesn't advance the pc,
+        // so we would otherwise keep singlestepping the same instruction
+        // forever. Other architectures step over the trap and carry on.
+        auto type = AddressSpace::rr_page_syscall_from_exit_point(
+            t->arch(), t->ip().advance_past_executed_bkpt(t->arch()));
+        if (type && type->enabled == AddressSpace::REPLAY_ASSIST) {
+          t->apply_syscall_entry_regs();
+          do_replay_assist(t);
+        }
+      }
       return INCOMPLETE;
     }
 
