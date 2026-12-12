@@ -433,4 +433,11 @@ void PerfCounters::reset_arch_extras<ARM64Arch>(int pmu_index) {
     attr.sample_period = 0;
     fd_strex_counter = start_counter(tid, fd_ticks_interrupt, &attr);
   }
+  if (perf_attrs[pmu_index].pmu_flags & PMU_SEPARATE_MEASURE_COUNTER) {
+    struct perf_event_attr attr = perf_attrs[pmu_index].ticks;
+    attr.sample_period = 0;
+    // This must not be in the same group as `fd_ticks_interrupt`.
+    // The whole group is stopped when one of its counters is throttled.
+    fd_ticks_measure = start_counter(tid, -1, &attr);
+  }
 }
