@@ -5339,9 +5339,20 @@ static Switchable rec_prepare_syscall_arch(RecordTask* t,
         case PR_GET_SECUREBITS:
         case PR_GET_TAGGED_ADDR_CTRL:
         case PR_GET_MDWE:
+          break;
+
         case PR_SVE_GET_VL:
         case PR_SVE_SET_VL:
+        case PR_SME_GET_VL:
+        case PR_SME_SET_VL: {
+          // We hide SVE and SME from the tracee (see `patch_after_exec_arch`)
+          // so behave as if the hardware does not support them.
+          Registers r = regs;
+          r.set_arg1(intptr_t(-1));
+          t->set_regs(r);
+          syscall_state.emulate_result(-EINVAL);
           break;
+        }
 
         case PR_SET_TAGGED_ADDR_CTRL:
           if (regs.arg2() & ~PR_TAGGED_ADDR_ENABLE) {
