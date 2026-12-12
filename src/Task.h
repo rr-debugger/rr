@@ -666,6 +666,16 @@ public:
   bool set_aarch64_debug_regs(int which, ARM64Arch::user_hwdebug_state *regs, size_t nregs);
   bool get_aarch64_debug_regs(int which, ARM64Arch::user_hwdebug_state *regs);
 
+#ifdef __aarch64__
+  /**
+   * Set (or, with a null `ip`, remove) a hardware breakpoint for rr's own
+   * use in a debug register that is not otherwise in use.
+   * Returns false if there is no free register. A hit is reported as a
+   * SIGTRAP with TRAP_HWBKPT before the instruction at `ip` executes.
+   */
+  bool set_aarch64_ptrace_hw_breakpoint(remote_code_ptr ip);
+#endif
+
   uintptr_t get_debug_reg(size_t regno);
   bool set_x86_debug_reg(size_t regno, uintptr_t value);
 
@@ -1365,6 +1375,10 @@ protected:
   remote_code_ptr address_of_last_execution_resume;
   // Current hardware watchpoint state as programmed into debug registers
   HardwareWatchpoints current_hardware_watchpoints;
+#ifdef __aarch64__
+  // Debug register holding rr's own breakpoint, or -1.
+  int aarch64_ptrace_hw_breakpoint_slot = -1;
+#endif
   ResumeRequest how_last_execution_resumed;
   // In certain circumstances, due to hardware bugs, we need to fudge the
   // cx register. If so, we record the original value here. See comments in
