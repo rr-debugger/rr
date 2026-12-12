@@ -1344,13 +1344,19 @@ static void rep_process_syscall_arch(ReplayTask* t, ReplayTraceStep* step,
     case Arch::prctl: {
       auto arg1 = t->regs().arg1();
       if (sys == Arch::prctl &&
-          (Arch::arch() != aarch64 || (arg1 != PR_SET_SPECULATION_CTRL &&
-                                       arg1 != PR_SVE_SET_VL)) &&
+          (Arch::arch() != aarch64 ||
+           (arg1 != PR_SET_SPECULATION_CTRL &&
+            (arg1 != PR_SVE_SET_VL ||
+             trace_regs.syscall_result_signed() == -EINVAL))) &&
           ((unsigned long)t->regs().arg1() != PR_SET_VMA || trace_regs.syscall_result_signed() == -EINVAL)) {
         // On aarch64 PR_SET_SPECULATION_CTRL affects the pstate
         // register during the system call, and PR_SVE_SET_VL affects
         // the SVE vector length, so we need to replay them, otherwise
         // we'll get a mismatch.
+        // Don't replay PR_SVE_SET_VL if it failed with EINVAL during recording
+        // though. This happens when the recording hardware did not support SVE
+        // or when rr hid SVE from the tracee, and the call might succeed
+        // if we run it now.
         // We want to replay PR_SET_VMA as well, but not if it originally failed
         // with EINVAL because the recording kernel may not have supported it.
         return;

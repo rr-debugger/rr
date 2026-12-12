@@ -85,6 +85,10 @@ std::string read_ld_path(Task* t, remote_ptr<void> interpreter_base);
 std::vector<std::string> read_env(Task* t);
 
 void patch_auxv_vdso(RecordTask* t, uintptr_t search, uintptr_t new_entry);
+/**
+ * Clear `bits` in the value of the auxv entry of type `search`, if present.
+ */
+void patch_auxv_clear_bits(RecordTask* t, uintptr_t search, uint64_t bits);
 
 /**
  * Create a file named |filename| and dump |buf_len| words in |buf| to

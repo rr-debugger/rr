@@ -1604,6 +1604,7 @@ set(BASIC_TESTS
   syslog
   arm/tagged_addr_ctrl
   arm/tagged_addr_syscalls
+  arm/sve_hidden
   arm/sve_vl
   tgkill
   thread_yield
