@@ -42,10 +42,15 @@ int main(void) {
       : "m"(caught_sig));
 #elif defined(__aarch64__)
   register long tmp = 0;
+  /* Wait for the signal and then until the low 32 bits of the counter are
+     equal to the signal number, i.e. for at least 2^32 iterations.
+     A fast CPU can do more iterations than that in 1 second,
+     so the counter may wrap around before we get the signal. */
   asm("1: add %0, %0, #1\n\t"
-      "ldr %1, %2\n\t"
+      "ldr %w1, %2\n\t"
+      "cbz %w1, 1b\n\t"
       "cmp %w1, %w0\n\t"
-      "bne 1b" : "+r"(counter) : "r"(tmp), "m"(caught_sig));
+      "bne 1b" : "+r"(counter), "+r"(tmp) : "m"(caught_sig));
 #else
 #error Unknown architecture
 #endif
