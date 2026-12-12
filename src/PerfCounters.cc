@@ -1486,6 +1486,22 @@ static bool modify_hw_breakpoint_counter(remote_code_ptr ip, ScopedFd& fd) {
 }
 
 bool PerfCounters::try_set_hardware_breakpoint(const Registers& regs) {
+  // When a perf breakpoint fires on AArch64 the kernel steps over the
+  // instruction itself: it disables the thread's breakpoints, sets
+  // TIF_SINGLESTEP and re-enables them from the step exception, which it
+  // then hides from ptrace (see do_breakpoint() and
+  // try_step_suspended_breakpoints() in arch/arm64/kernel/hw_breakpoint.c).
+  // Our SIGTRAP stops the tracee before that step has happened, and the
+  // kernel cannot tell a PTRACE_SINGLESTEP issued from there apart from its
+  // own step. So the step exception for our singlestep is swallowed and the
+  // tracee runs on freely; with the breakpoint already disabled by us it
+  // never stops again. Resuming with PTRACE_CONT instead leaves the thread's
+  // breakpoints disabled until some later, unrelated singlestep is swallowed
+  // the same way. Use software breakpoints until this can be done with
+  // ptrace breakpoints, which the kernel does not step over.
+#if defined(__aarch64__)
+  return false;
+#endif
 #ifdef BPF
   if (!bpf) {
     bpf = BpfAccelerator::get_or_create();
