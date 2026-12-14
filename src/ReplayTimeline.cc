@@ -796,11 +796,11 @@ void ReplayTimeline::unapply_breakpoints_internal() {
     if (vm) {
       vm->remove_breakpoint(get<1>(bp), BKPT_USER);
     }
-    for (auto& wp : watchpoints) {
-      AddressSpace* vm = current->find_address_space(get<0>(wp));
-      if (vm && get<3>(wp) == WATCH_EXEC) {
-        vm->remove_watchpoint(get<1>(wp), get<2>(wp), get<3>(wp));
-      }
+  }
+  for (auto& wp : watchpoints) {
+    AddressSpace* vm = current->find_address_space(get<0>(wp));
+    if (vm && get<3>(wp) == WATCH_EXEC) {
+      vm->remove_watchpoint(get<1>(wp), get<2>(wp), get<3>(wp));
     }
   }
 }
