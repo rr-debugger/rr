@@ -1954,6 +1954,7 @@ set(TESTS_WITHOUT_PROGRAM
   get_thread_list
   hardlink_mmapped_files
   hbreak
+  hbreak_reapply
   interrupt_after_exit
   interrupt_while_stopped
   kill_before_initial_exec
