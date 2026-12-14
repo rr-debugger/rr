@@ -2683,16 +2683,15 @@ static void ptrace_verify_set_reg_set(RecordTask* t, size_t min_size,
  * Writes the ptracer's NT_ARM_HW_BREAK or NT_ARM_HW_WATCH slots now, so the
  * ptracer gets the kernel's result.
  */
-template <typename Arch>
 static void ptrace_set_hw_debug_regs(RecordTask* t, RecordTask* tracee,
                                      TaskSyscallState& syscall_state) {
-  auto iov = t->read_mem(remote_ptr<typename Arch::iovec>(t->regs().arg4()));
+  auto iov = t->read_mem(remote_ptr<ARM64Arch::iovec>(t->regs().arg4()));
   // The kernel checks the ptracer's length before it reads at most
   // sizeof(user_hwdebug_state) bytes.
   ARM64Arch::user_hwdebug_state regs;
   t->read_bytes_helper(iov.iov_base.rptr(),
                        min<size_t>(iov.iov_len, sizeof(regs)), &regs);
-  struct iovec tracee_iov = { &regs, (size_t)iov.iov_len };
+  struct iovec tracee_iov = { &regs, iov.iov_len };
   errno = 0;
   tracee->fallible_ptrace(PTRACE_SETREGSET, t->regs().arg3(), &tracee_iov);
   syscall_state.emulate_result(errno && errno != ESRCH ? -errno : 0);
@@ -3230,7 +3229,7 @@ static Switchable prepare_ptrace(RecordTask* t,
           }
           RecordTask* tracee = verify_ptrace_target(t, syscall_state, tid);
           if (tracee) {
-            ptrace_set_hw_debug_regs<Arch>(t, tracee, syscall_state);
+            ptrace_set_hw_debug_regs(t, tracee, syscall_state);
           }
           break;
         }
