@@ -298,24 +298,24 @@ fun: \
         END_FUNCTION(match_ymm_regs)
 
 
-        /* On exit: app %rsp in %r10. Trashes %r9. Preserves %r8 and %r11.
+        /* On exit: app %rsp in %r10. Preserves %r8, %r9 and %r11.
            All non-scratch registers are replaced with their application values. */
         BEGIN_FUNCTION(prepare_exit_cpp)
-        lea remix_registers(%rip),%r9
-        mov user_regs_struct_r15(%r9),%r15
-        mov user_regs_struct_r14(%r9),%r14
-        mov user_regs_struct_r13(%r9),%r13
-        mov user_regs_struct_r12(%r9),%r12
-        mov user_regs_struct_rbp(%r9),%rbp
-        mov user_regs_struct_rbx(%r9),%rbx
-        mov user_regs_struct_rax(%r9),%rax
-        mov user_regs_struct_rcx(%r9),%rcx
-        mov user_regs_struct_rdx(%r9),%rdx
-        mov user_regs_struct_rsi(%r9),%rsi
-        mov user_regs_struct_rdi(%r9),%rdi
-        push user_regs_struct_eflags(%r9)
+        lea remix_registers(%rip),%r10
+        mov user_regs_struct_r15(%r10),%r15
+        mov user_regs_struct_r14(%r10),%r14
+        mov user_regs_struct_r13(%r10),%r13
+        mov user_regs_struct_r12(%r10),%r12
+        mov user_regs_struct_rbp(%r10),%rbp
+        mov user_regs_struct_rbx(%r10),%rbx
+        mov user_regs_struct_rax(%r10),%rax
+        mov user_regs_struct_rcx(%r10),%rcx
+        mov user_regs_struct_rdx(%r10),%rdx
+        mov user_regs_struct_rsi(%r10),%rsi
+        mov user_regs_struct_rdi(%r10),%rdi
+        push user_regs_struct_eflags(%r10)
         popf
-        mov user_regs_struct_rsp(%r9),%r10
+        mov user_regs_struct_rsp(%r10),%r10
         movb $1,in_generated_code(%rip)
         /* Fall through */
         END_FUNCTION(prepare_exit_cpp)
