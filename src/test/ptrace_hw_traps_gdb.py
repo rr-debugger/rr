@@ -14,11 +14,11 @@ def expect_stop(expected, unexpected, why):
         failed(why)
 
 def expect_ptracer_traps():
-    expect_stop('received signal SIGTRAP', 'atchpoint|Breakpoint',
+    expect_stop('received signal SIGTRAP', r'atchpoint \d+|Breakpoint \d+',
                 'missing the ptracer\'s execute breakpoint trap')
     expect_gdb('exec_target')
     send_gdb('c')
-    expect_stop('received signal SIGTRAP', 'atchpoint|Breakpoint',
+    expect_stop('received signal SIGTRAP', r'atchpoint \d+|Breakpoint \d+',
                 'missing the ptracer\'s write watchpoint trap')
 
 # A gdb hardware breakpoint set before the ptracer arms its traps
@@ -60,25 +60,25 @@ send_gdb('break between_traps')
 expect_gdb('Breakpoint 4')
 for i in range(ITERATIONS):
     send_gdb('c')
-    expect_stop('received signal SIGTRAP', 'atchpoint|Breakpoint',
+    expect_stop('received signal SIGTRAP', r'atchpoint \d+|Breakpoint \d+',
                 'missing the ptracer\'s execute breakpoint trap')
     expect_gdb('exec_target')
     send_gdb('c')
     expect_stop('Breakpoint 4, between_traps', 'received signal',
                 'missing the breakpoint between the ptracer\'s traps')
     send_gdb('c')
-    expect_stop('received signal SIGTRAP', 'atchpoint|Breakpoint',
+    expect_stop('received signal SIGTRAP', r'atchpoint \d+|Breakpoint \d+',
                 'missing the ptracer\'s write watchpoint trap')
     if i == 0:
         # Reverse execution first reports the signal the tracee stopped for
         send_gdb('reverse-continue')
-        expect_stop('received signal SIGTRAP', 'Breakpoint',
+        expect_stop('received signal SIGTRAP', r'Breakpoint \d+',
                     'missing the ptracer\'s trap in reverse execution')
         send_gdb('reverse-continue')
         expect_stop('Breakpoint 4, between_traps', 'received signal',
                     'reverse-continue missed the breakpoint')
         send_gdb('c')
-        expect_stop('received signal SIGTRAP', 'atchpoint|Breakpoint',
+        expect_stop('received signal SIGTRAP', r'atchpoint \d+|Breakpoint \d+',
                     'missing the ptracer\'s write watchpoint trap')
 send_gdb('delete 4')
 send_gdb('c')
@@ -89,7 +89,7 @@ send_gdb('break traps_armed')
 expect_gdb('Breakpoint 5')
 for i in range(2 * ITERATIONS):
     send_gdb('reverse-continue')
-    expect_stop('received signal SIGTRAP', 'Breakpoint',
+    expect_stop('received signal SIGTRAP', r'Breakpoint \d+',
                 'missing a ptracer trap in reverse execution')
 send_gdb('reverse-continue')
 expect_stop('Breakpoint 5, traps_armed', 'received signal', 'extra signal')
@@ -107,7 +107,7 @@ expect_gdb('stopped')
 send_gdb('awatch -l ptracer_watched')
 expect_gdb(r'Hardware access \(read/write\) watchpoint 6')
 send_gdb('c')
-expect_stop('received signal SIGTRAP', 'atchpoint|Breakpoint',
+expect_stop('received signal SIGTRAP', r'atchpoint \d+|Breakpoint \d+',
             'missing the ptracer\'s execute breakpoint trap')
 stops = set()
 for i in range(2):
