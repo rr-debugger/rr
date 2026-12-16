@@ -146,23 +146,6 @@ const ReplaySession::MemoryRanges& ReplaySession::always_free_address_space(
   return *result;
 }
 
-MemoryRange ReplaySession::choose_remix_module_range() {
-  if (remix_module_range_.size() == 0) {
-    MemoryRange module_range;
-    for (auto& s : always_free_address_space(ACCURATE)) {
-      if (s.size() > module_range.size()) {
-        module_range = s;
-      }
-    }
-    // Ensure there's at least 1TB free for the module
-    //DEBUG_ASSERT(module_range.size() > 1024LL*1024*1024*1024);
-    // Ensure unmapped guard pages at the start and end of the module */
-    remix_module_range_ = MemoryRange(module_range.start() + page_size(),
-                                      module_range.end() - page_size());
-  }
-  return remix_module_range_;
-}
-
 static bool tracee_xsave_enabled(const TraceReader& trace_in) {
   const CPUIDRecord* record =
     find_cpuid_record(trace_in.cpuid_records(), CPUID_GETFEATURES, 0);
@@ -355,6 +338,20 @@ ReplaySession::ReplaySession(const std::string& dir, const Flags& flags)
       // If we bound to the trace's core, note that in the CPU lock.
       choose_cpu(BindCPU(bound_cpu_), cpu_lock);
     }
+  }
+
+  if (flags.enable_remix) {
+    MemoryRange module_range;
+    for (auto& s : always_free_address_space(ACCURATE)) {
+      if (s.size() > module_range.size()) {
+        module_range = s;
+      }
+    }
+    // Ensure there's at least 1TB free for the module
+    //DEBUG_ASSERT(module_range.size() > 1024LL*1024*1024*1024);
+    // Ensure unmapped guard pages at the start and end of the module */
+    remix_module_range_ = MemoryRange(module_range.start() + page_size(),
+                                      module_range.end() - page_size());
   }
 }
 

@@ -261,6 +261,7 @@ public:
       , replay_stops_at_first_execve(false)
       , transient_errors_fatal(false)
       , intel_pt_start_checking_event(-1)
+      , enable_remix(false)
       , always_remix(false) {}
     Flags(const Flags&) = default;
     bool redirect_stdio;
@@ -270,6 +271,7 @@ public:
     bool replay_stops_at_first_execve;
     bool transient_errors_fatal;
     FrameTime intel_pt_start_checking_event;
+    bool enable_remix;
     bool always_remix;
   };
 
@@ -353,7 +355,7 @@ public:
   static void delete_range(ReplaySession::MemoryRanges& ranges,
                            const MemoryRange& r);
 
-  MemoryRange choose_remix_module_range();
+  MemoryRange remix_module_range() const { return remix_module_range_; }
 
   double get_trace_start_time();
   void set_remix_module_with_modified_ranges(const AddressSpaceUid& uid) {

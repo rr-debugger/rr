@@ -343,7 +343,6 @@ bool ReplayTask::post_vm_clone(CloneReason reason, int flags, Task* origin) {
 }
 
 void ReplayTask::ensure_initialized_remix_module(ReplayTask* rt,
-                                                 const MemoryRange& module_range,
                                                  RemixTestOptions test_options,
                                                  bool account_for_execve) {
   if (!rt) {
@@ -357,7 +356,7 @@ void ReplayTask::ensure_initialized_remix_module(ReplayTask* rt,
   string tool_path = resource_path() + "lib/rr/librrremix_NullTool";
   LOG(debug) << "Loading tool " << tool_path << " at time "
              << rt->session().trace_reader().time();
-  rt->vm()->load_remix(rt, module_range, tool_path, nullptr, 0, test_options);
+  rt->vm()->load_remix(rt, tool_path, nullptr, 0, test_options);
   auto module = rt->vm()->remix_module();
   if (account_for_execve) {
     for (auto& w : rt->post_exec_writes()) {

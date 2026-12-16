@@ -398,6 +398,7 @@ static ReplaySession::Flags session_flags(const ReplayFlags& flags, bool can_ret
   }
   result.intel_pt_start_checking_event = flags.intel_pt_start_checking_event;
   result.transient_errors_fatal = (!can_retry_transient_errors || !flags.retry_transient_errors) && !flags.use_remix;
+  result.enable_remix = flags.use_remix;
   result.always_remix = flags.use_remix;
   return result;
 }
@@ -416,11 +417,6 @@ static void serve_replay_no_debugger(const string& trace_dir,
   Session::Statistics last_stats;
   gettimeofday(&last_dump_time, NULL);
   FrameTime printed_stdio_up_to_event = 0;
-
-  MemoryRange module_range;
-  if (flags.use_remix) {
-    module_range = replay_session->choose_remix_module_range();
-  }
 
   while (true) {
     RunCommand cmd = RUN_CONTINUE;
@@ -491,7 +487,7 @@ static void serve_replay_no_debugger(const string& trace_dir,
 
     if (flags.use_remix && replay_session->done_initial_exec()) {
       auto rt = replay_session->current_task();
-      ReplayTask::ensure_initialized_remix_module(rt, module_range,
+      ReplayTask::ensure_initialized_remix_module(rt,
         DEFAULT_TEST_OPTIONS, account_for_execve_exit);
     }
   }

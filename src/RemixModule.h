@@ -69,7 +69,7 @@ public:
    * |path| is the path to the .so, minus the ".so". We'll append "_32" if
    * |t| is a 32-bit process under 64-bit rr.
    */
-  RemixModule(ReplayTask* t, const MemoryRange& mem, const std::string& path,
+  RemixModule(ReplayTask* t, const std::string& path,
               std::shared_ptr<RemixToolHost> host = nullptr,
               intptr_t init_cookie = 0, RemixTestOptions test_options = DEFAULT_TEST_OPTIONS);
 

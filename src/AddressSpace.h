@@ -913,7 +913,7 @@ public:
   }
 
   std::shared_ptr<RemixModule> remix_module() { return remix_module_; }
-  void load_remix(ReplayTask* t, const MemoryRange& range,
+  void load_remix(ReplayTask* t,
                   const std::string& path, std::shared_ptr<RemixToolHost> host,
                   intptr_t init_cookie, RemixTestOptions test_options);
   void unload_remix(ReplayTask* t);

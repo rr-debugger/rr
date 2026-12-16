@@ -254,6 +254,7 @@ static ReplaySession::Flags session_flags(const RerunFlags& flags) {
     result.bind_cpu = BindCPU(BindCPU::ANY);
   }
   result.transient_errors_fatal = flags.use_remix;
+  result.enable_remix = flags.use_remix;
   result.always_remix = flags.use_remix;
   return result;
 }
@@ -294,11 +295,6 @@ static int rerun(const string& trace_dir, const RerunFlags& flags, CommandForChe
     if (v.kind == TRACE_INSTRUCTION_COUNT) {
       need_to_singlestep = true;
     }
-  }
-
-  MemoryRange module_range;
-  if (flags.use_remix) {
-    module_range = replay_session->choose_remix_module_range();
   }
 
   while (replay_session->trace_reader().time() < flags.trace_end) {
@@ -375,7 +371,7 @@ static int rerun(const string& trace_dir, const RerunFlags& flags, CommandForChe
     }
     if (flags.use_remix && replay_session->done_initial_exec()) {
       auto rt = replay_session->current_task();
-      ReplayTask::ensure_initialized_remix_module(rt, module_range,
+      ReplayTask::ensure_initialized_remix_module(rt,
         DEFAULT_TEST_OPTIONS, account_for_execve_exit);
     }
     if (before_time < after_time) {

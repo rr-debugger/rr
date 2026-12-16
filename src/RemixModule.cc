@@ -225,21 +225,22 @@ static bool cpu_has_tzcnt() {
   return result;
 }
 
-RemixModule::RemixModule(ReplayTask* t, const MemoryRange& mem,
+RemixModule::RemixModule(ReplayTask* t,
                          const string& path, shared_ptr<RemixToolHost> host,
                          intptr_t cookie, RemixTestOptions test_options)
     : host(std::move(host)),
-      mem_base(mem.start()),
-      mem_end(mem.end()),
       last_saved_before_write_data(0),
       last_saved_before_write_data_len(0),
       last_stop_reason(STOPPED_NULL),
       need_to_call_did_fork_child(false),
       in_call(false) {
+  MemoryRange mem = t->session().remix_module_range();
   ASSERT(t,
          floor_page_size(mem.start()) == mem.start() &&
              floor_page_size(mem.end()) == mem.end())
     << "Non-page-aligned mem.start() " << mem.start() << " mem.end() " << mem.end();
+  mem_base = mem.start();
+  mem_end = mem.end();
   if (t->arch() != x86_64) {
     STRUCTURED_FATAL("RemixArchitectureNotSupported").task(t) << "Only x86-64 supported currently";
   }

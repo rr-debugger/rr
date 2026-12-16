@@ -2773,14 +2773,14 @@ bool AddressSpace::range_is_private_mapping(const MemoryRange& range) const {
   return true;
 }
 
-void AddressSpace::load_remix(ReplayTask* t, const MemoryRange& range,
+void AddressSpace::load_remix(ReplayTask* t,
                               const string& path,
                               shared_ptr<RemixToolHost> host,
                               intptr_t init_cookie,
                               RemixTestOptions test_options) {
   ASSERT(t, !remix_module_) << "Module already assigned";
   remix_module_ = shared_ptr<RemixModule>(
-      new RemixModule(t, range, path, host, init_cookie, test_options));
+      new RemixModule(t, path, host, init_cookie, test_options));
 }
 
 void AddressSpace::unload_remix(ReplayTask* t) {

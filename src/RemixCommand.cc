@@ -185,6 +185,7 @@ static ReplaySession::Flags session_flags(const RemixFlags& flags, bool always_r
     result.bind_cpu = BindCPU(BindCPU::ANY);
   }
   result.transient_errors_fatal = true;
+  result.enable_remix = true;
   result.always_remix = always_remix;
   return result;
 }
@@ -238,7 +239,6 @@ static shared_ptr<RemixToolHost> create_host(const string&,
 
 static void ensure_initialized_remix_module(ReplayTask* rt,
                                             const string& tool_path,
-                                            const MemoryRange& module_range,
                                             shared_ptr<RemixToolHost> host,
                                             intptr_t* init_cookie,
                                             RemixTestOptions test_options,
@@ -259,7 +259,7 @@ static void ensure_initialized_remix_module(ReplayTask* rt,
 
   LOG(debug) << "Loading tool " << tool_path << " at time "
              << rt->session().trace_reader().time();
-  rt->vm()->load_remix(rt, module_range, tool_path, host, *init_cookie, test_options);
+  rt->vm()->load_remix(rt, tool_path, host, *init_cookie, test_options);
   auto module = rt->vm()->remix_module();
   *init_cookie = module->init_cookie_returned();
   if (account_for_execve) {
@@ -384,11 +384,7 @@ static int remix(const string& tool_name, const string& trace_dir,
   ReplaySession::shr_ptr reference_session;
   ReplaySession::shr_ptr remix_start_session;
   RunCommand cmd = RUN_CONTINUE;
-  // This memory range is cached in the ReplaySession so if replay_session has
-  // already started, we won't retraverse the trace from here to compute it again
-  // (incorrectly).
-  MemoryRange module_range = replay_session->choose_remix_module_range();
-  LOG(debug) << "remix module memory range is " << module_range;
+  LOG(debug) << "remix module memory range is " << replay_session->remix_module_range();
 
   string tool_path = find_remix_module_path() + "_" + tool_name;
   string null_tool_path = find_remix_module_path() + "_NullTool";
@@ -413,7 +409,7 @@ static int remix(const string& tool_name, const string& trace_dir,
     // in the previous epoch and accounted for the execve effects there.
     for (auto& ts : replay_session->tasks()) {
       auto rt = static_cast<ReplayTask*>(ts.second);
-      ensure_initialized_remix_module(rt, tool_path, module_range, host,
+      ensure_initialized_remix_module(rt, tool_path, host,
                                       &init_cookie, flags.test_options,
                                       false);
     }
@@ -455,7 +451,7 @@ static int remix(const string& tool_name, const string& trace_dir,
       // (e.g. if this task is not executed at all in this shard but does
       // have a syscall-exit event at `stop_event`). So make sure that remix
       // is initialized before we call into it.
-      ensure_initialized_remix_module(rt, tool_path, module_range, host,
+      ensure_initialized_remix_module(rt, tool_path, host,
                                       &init_cookie, flags.test_options,
                                       account_for_execve_exit);
       rt->vm()->remix_module()->notify_will_exit(rt, true);
@@ -481,19 +477,19 @@ static int remix(const string& tool_name, const string& trace_dir,
 
       for (auto& ts : replay_session->tasks()) {
         auto rt = static_cast<ReplayTask*>(ts.second);
-        ensure_initialized_remix_module(rt, tool_path, module_range, host,
+        ensure_initialized_remix_module(rt, tool_path, host,
                                         &init_cookie, flags.test_options,
                                         account_for_execve_exit);
       }
     } else if (initialized) {
       // If a task has just execed, ensure we initialize it for remix
       auto rt = replay_session->current_task();
-      ensure_initialized_remix_module(rt, tool_path, module_range, host,
+      ensure_initialized_remix_module(rt, tool_path, host,
                                       &init_cookie, flags.test_options,
                                       account_for_execve_exit);
     } else if (replay_session->done_initial_exec() && use_null_tool) {
       auto rt = replay_session->current_task();
-      ensure_initialized_remix_module(rt, null_tool_path, module_range, host,
+      ensure_initialized_remix_module(rt, null_tool_path, host,
                                       &init_cookie, flags.test_options,
                                       account_for_execve_exit);
     }
