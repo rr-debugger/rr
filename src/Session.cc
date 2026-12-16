@@ -225,7 +225,6 @@ ThreadGroup* Session::find_thread_group(pid_t pid) const {
 }
 
 AddressSpace* Session::find_address_space(const AddressSpaceUid& vmuid) const {
-  finish_initializing();
   auto it = vm_map.find(vmuid);
   if (vm_map.end() == it) {
     return nullptr;
