@@ -299,11 +299,8 @@ BreakStatus Session::diagnose_debugger_trap(Task* t, RunCommand run_command) {
     int stop_reason = remix->last_remix_execute_stop_reason();
     if (stop_reason != STOPPED_NULL) {
       // Last execution was via remix_execute.
-      // If we reached a breakpoint, we don't have to move the current IP
-      // back to the start of the instruction, because unlike normal execution
-      // remix execution does not execute the breakpoint.
       if (stop_reason == STOPPED_BREAKPOINT) {
-        BreakpointType bp_type = t->vm()->get_breakpoint_type_at_addr(t->ip());
+        BreakpointType bp_type = t->vm()->get_breakpoint_type_for_retired_insn(t->ip());
         if (BKPT_USER == bp_type) {
           LOG(debug) << "hit debugger breakpoint at ip " << t->ip();
           // SW breakpoint: $ip is just past the

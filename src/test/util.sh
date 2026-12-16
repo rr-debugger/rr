@@ -374,10 +374,10 @@ function do_ps { psflags=$1
 }
 
 #  debug <expect-script-name> [replay-args]
-function debug {
-    debug_gdb_only $TEST_PREFIX$TESTNAME_NO_BITNESS
+function debug { replayargs=$1
+    debug_gdb_only $TEST_PREFIX$TESTNAME_NO_BITNESS $replayargs
     if [[ "$test_passed" == "y" ]]; then
-        debug_lldb_only $TEST_PREFIX$TESTNAME_NO_BITNESS
+        debug_lldb_only $TEST_PREFIX$TESTNAME_NO_BITNESS $replayargs
     fi
 }
 
