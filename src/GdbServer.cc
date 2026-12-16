@@ -1584,10 +1584,10 @@ GdbServer::ContinueOrStop GdbServer::debug_one_step(
 
 static bool target_event_reached(const ReplayTimeline& timeline,
                                  const GdbServer::Target& target,
-                                 const ReplayResult& result) {
+                                 BreakStatus break_status) {
   if (target.event == -1) {
-    return is_last_thread_exit(result.break_status) &&
-      (target.pid <= 0 || result.break_status.task_context.thread_group->tgid == target.pid);
+    return is_last_thread_exit(break_status) &&
+      (target.pid <= 0 || break_status.task_context.thread_group->tgid == target.pid);
   } else {
     return timeline.current_session().current_trace_frame().time() > target.event;
   }
@@ -1596,7 +1596,7 @@ static bool target_event_reached(const ReplayTimeline& timeline,
 static bool at_target(ReplayTimeline& timeline,
                       const GdbServer::Target& target,
                       volatile bool* stop_replaying_to_target,
-                      const ReplayResult& result) {
+                      BreakStatus break_status) {
   // Don't launch the debugger for the initial rr fork child.
   // No one ever wants that to happen.
   if (!timeline.current_session().done_initial_exec()) {
@@ -1626,7 +1626,7 @@ static bool at_target(ReplayTimeline& timeline,
   // group happens to be scheduled here.  We don't take
   // "attach to process" to mean "attach to thread-group
   // leader".
-  return target_event_reached(timeline, target, result) &&
+  return target_event_reached(timeline, target, break_status) &&
          (!target.pid || t->tgid() == target.pid) &&
          (!target.require_exec || t->execed()) &&
          // Ensure we're at the start of processing an event. We don't
@@ -1826,7 +1826,7 @@ void GdbServer::restart_session(const GdbRequest& req) {
         in_debuggee_end_state = true;
         break;
       }
-    } while (!at_target(*timeline_, target, stop_replaying_to_target, result));
+    } while (!at_target(*timeline_, target, stop_replaying_to_target, result.break_status));
   }
   activate_debugger();
 }
@@ -1838,14 +1838,15 @@ void GdbServer::serve_replay(std::shared_ptr<ReplaySession> session,
                              const ConnectionFlags& flags) {
   ReplayTimeline timeline(std::move(session));
 
-  ReplayResult result;
-  do {
-    result = timeline.replay_step_forward(RUN_CONTINUE);
+  BreakStatus break_status;
+  while (!at_target(timeline, target, stop_replaying_to_target, break_status)) {
+    ReplayResult result = timeline.replay_step_forward(RUN_CONTINUE);
     if (result.status == REPLAY_EXITED) {
       LOG(info) << "Debugger was not launched before end of trace";
       return;
     }
-  } while (!at_target(timeline, target, stop_replaying_to_target, result));
+    break_status = result.break_status;
+  }
 
   unsigned short port = flags.dbg_port > 0 ? flags.dbg_port : getpid();
   // Don't probe if the user specified a port.  Explicitly

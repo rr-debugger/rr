@@ -529,6 +529,21 @@ static DebuggerType identify_debugger(const string& debugger_name) {
   return DebuggerType::GDB;
 }
 
+static void replay_initial_exec(ReplaySession& session, const ReplayFlags& flags) {
+  ReplaySession::StepConstraints constraints(RUN_CONTINUE);
+  do {
+    ReplayResult result = session.replay_step(constraints);
+    if (result.status == REPLAY_EXITED) {
+      return;
+    }
+  } while (!session.done_initial_exec());
+
+  if (flags.use_remix) {
+    auto rt = session.current_task();
+    ReplayTask::ensure_initialized_remix_module(rt, DEFAULT_TEST_OPTIONS, true);
+  }
+}
+
 static int replay(const string& trace_dir, const ReplayFlags& flags) {
   GdbServer::Target target;
   switch (flags.process_created_how) {
@@ -553,12 +568,15 @@ static int replay(const string& trace_dir, const ReplayFlags& flags) {
       serve_replay_no_debugger(trace_dir, flags);
     } else {
       auto session = ReplaySession::create(trace_dir, session_flags(flags, false));
+
       GdbServer::ConnectionFlags conn_flags;
       conn_flags.dbg_port = flags.dbg_port;
       conn_flags.dbg_host = flags.dbg_host;
       conn_flags.debugger_name = flags.gdb_binary_file_path;
       conn_flags.keep_listening = flags.keep_listening;
       conn_flags.serve_files = flags.serve_files;
+
+      replay_initial_exec(*session, flags);
       // For now, assume the remote target is GDB-compatible. At some point
       // we could add a flag to control this.
       GdbServer::serve_replay(session, target, &stop_replaying_to_target,
@@ -604,6 +622,7 @@ static int replay(const string& trace_dir, const ReplayFlags& flags) {
         FATAL() << "Couldn't set sigaction for SIGINT.";
       }
 
+      replay_initial_exec(*session, flags);
       GdbServer::serve_replay(session, target, &stop_replaying_to_target,
                               debugger_type, conn_flags);
     }
