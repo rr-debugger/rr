@@ -503,10 +503,11 @@ static void copy_16_mm_regs(const ExtraRegisters& extra_regs, GdbServerRegister 
 
 static void convert_to_remix_mm_registers(const ExtraRegisters& extra_regs,
                                           RemixMmRegisters& result) {
-  uint64_t feature_bits = xsave_native_layout().supported_feature_bits;
-  bool avx_present = !!(feature_bits & (1 << AVX_FEATURE_BIT));
-  bool avx512_present = !!(feature_bits & (1 << AVX_ZMM_HI256_FEATURE_BIT));
-  bool avx512_hiregs_present = !!(feature_bits & (1 << AVX_ZMM_HI16_FEATURE_BIT));
+  bool xinuse_defined;
+  uint64_t xinuse = extra_regs.read_xinuse(&xinuse_defined);
+  bool avx_present = !!(xinuse & (1 << AVX_FEATURE_BIT));
+  bool avx512_present = !!(xinuse & (1 << AVX_ZMM_HI256_FEATURE_BIT));
+  bool avx512_hiregs_present = !!(xinuse & (1 << AVX_ZMM_HI16_FEATURE_BIT));
 
   copy_16_mm_regs(extra_regs, DREG_64_XMM0, result.values);
   if (avx512_hiregs_present) {
