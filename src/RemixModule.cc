@@ -486,8 +486,6 @@ vector<uint8_t> RemixModule::sync_reg_state(ReplayTask* t) {
   return raw_reg;
 }
 
-static const int ZMM_REG_BYTES = 64;
-
 /**
  * Copy 16 MM reg parts starting from `regno_base` to the destination buffer `dest`
  * with stride `stride`.
