@@ -489,15 +489,15 @@ vector<uint8_t> RemixModule::sync_reg_state(ReplayTask* t) {
 static const int ZMM_REG_BYTES = 64;
 
 /**
- * Copy 16 MM reg parts starting from `regno_base` to the destination buffer `dest_bufs`.
- * The registers are spaced ZMM_REG_BYTES bytes apart in `dest_bufs`.
+ * Copy 16 MM reg parts starting from `regno_base` to the destination buffer `dest`
+ * with stride `stride`.
  */
 static void copy_16_mm_regs(const ExtraRegisters& extra_regs, GdbServerRegister regno_base,
-                            uint8_t* dest_bufs) {
+                            uint8_t* dest, size_t stride) {
   bool defined;
   for (int i = 0; i < 16; ++i) {
-    extra_regs.read_register(dest_bufs + i*ZMM_REG_BYTES,
-        (GdbServerRegister)(regno_base + i), &defined);
+    extra_regs.read_register(dest, (GdbServerRegister)(regno_base + i), &defined);
+    dest += stride;
   }
 }
 
@@ -505,36 +505,31 @@ static void convert_to_remix_mm_registers(const ExtraRegisters& extra_regs,
                                           RemixMmRegisters& result) {
   bool xinuse_defined;
   uint64_t xinuse = extra_regs.read_xinuse(&xinuse_defined);
-  bool avx_present = !!(xinuse & (1 << AVX_FEATURE_BIT));
-  bool avx512_present = !!(xinuse & (1 << AVX_ZMM_HI256_FEATURE_BIT));
-  bool avx512_hiregs_present = !!(xinuse & (1 << AVX_ZMM_HI16_FEATURE_BIT));
-
-  copy_16_mm_regs(extra_regs, DREG_64_XMM0, result.values);
-  if (avx512_hiregs_present) {
-    result.num_registers = 32;
-    copy_16_mm_regs(extra_regs, DREG_64_XMM16, result.values + 16*ZMM_REG_BYTES);
+  size_t reg_bytes;
+  if (xinuse &
+      ((1 << AVX_ZMM_HI256_FEATURE_BIT) | (1 << AVX_ZMM_HI16_FEATURE_BIT))) {
+    result.in_use = REMIX_AVX512;
+    reg_bytes = 64;
+  } else if (xinuse & (1 << AVX_FEATURE_BIT)) {
+    result.in_use = REMIX_AVX;
+    reg_bytes = 32;
   } else {
-    result.num_registers = 16;
-  }
-  if (!avx_present) {
-    result.register_bytes = 16;
-    return;
+    result.in_use = REMIX_SSE;
+    reg_bytes = 16;
   }
 
-  copy_16_mm_regs(extra_regs, DREG_64_YMM0H, result.values + 16);
-  if (avx512_hiregs_present) {
-    copy_16_mm_regs(extra_regs, DREG_64_YMM16H, result.values + 16*ZMM_REG_BYTES + 16);
-  }
-  if (!avx512_present) {
-    result.register_bytes = 32;
+  copy_16_mm_regs(extra_regs, DREG_64_XMM0, result.values, reg_bytes);
+  if (result.in_use == REMIX_SSE) {
     return;
   }
-
-  copy_16_mm_regs(extra_regs, DREG_64_ZMM0H, result.values + 32);
-  if (avx512_hiregs_present) {
-    copy_16_mm_regs(extra_regs, DREG_64_ZMM16H, result.values + 16*ZMM_REG_BYTES + 32);
+  copy_16_mm_regs(extra_regs, DREG_64_YMM0H, result.values + 16, reg_bytes);
+  if (result.in_use == REMIX_AVX) {
+    return;
   }
-  result.register_bytes = 64;
+  copy_16_mm_regs(extra_regs, DREG_64_ZMM0H, result.values + 32, reg_bytes);
+  copy_16_mm_regs(extra_regs, DREG_64_XMM16, result.values + 16*reg_bytes, reg_bytes);
+  copy_16_mm_regs(extra_regs, DREG_64_YMM16H, result.values + 16*reg_bytes + 16, reg_bytes);
+  copy_16_mm_regs(extra_regs, DREG_64_ZMM16H, result.values + 16*reg_bytes + 32, reg_bytes);
 }
 
 StopReason RemixModule::execute_helper(ReplayTask* t, uint32_t flags,

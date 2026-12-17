@@ -658,27 +658,30 @@ int match_registers() {
     }
   }
   if (match_mm_regs) {
-    for (int i = 0; i < 16; ++i) {
-      if (!equal_16_bytes(saved_mm_regs + i*16, remix_target_mm_registers.values + i*64)) {
-        remix_log(REMIX_LOG_EXEC, "match_registers mismatched xmm%d", i);
-        return 0;
+    switch (remix_target_mm_registers.in_use) {
+      case REMIX_SSE: {
+        for (int i = 0; i < 16; ++i) {
+          if (!equal_16_bytes(saved_mm_regs + i*16, remix_target_mm_registers.values + i*16)) {
+            remix_log(REMIX_LOG_EXEC, "match_registers mismatched xmm%d", i);
+            return 0;
+          }
+        }
+        break;
       }
-    }
-    if (remix_target_mm_registers.register_bytes == 64 &&
-        remix_target_mm_registers.num_registers == 32) {
-      if (!match_zmm_regs()) {
-        remix_log(REMIX_LOG_EXEC, "match_registers zmm mismatch");
-        return 0;
+      case REMIX_AVX: {
+        if (!match_ymm_regs()) {
+          remix_log(REMIX_LOG_EXEC, "match_registers ymm mismatch");
+          return 0;
+        }
+        break;
       }
-    } else if (remix_target_mm_registers.register_bytes == 32 &&
-               remix_target_mm_registers.num_registers == 16) {
-      if (!match_ymm_regs()) {
-        remix_log(REMIX_LOG_EXEC, "match_registers ymm mismatch");
-        return 0;
+      case REMIX_AVX512: {
+        if (!match_zmm_regs()) {
+          remix_log(REMIX_LOG_EXEC, "match_registers zmm mismatch");
+          return 0;
+        }
+        break;
       }
-    } else {
-      remix_assert(remix_target_mm_registers.register_bytes == 16 &&
-                   remix_target_mm_registers.num_registers == 16);
     }
   }
 #undef MATCH

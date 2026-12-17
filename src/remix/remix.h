@@ -42,10 +42,22 @@ extern uint64_t remix_module_flags;
  */
 extern struct user_regs_struct remix_target_registers;
 
+/**
+ * Which registers are in use (conservative superset)
+ */
+enum RemixMmRegistersInUse {
+  // XMM0-XMM15
+  REMIX_SSE,
+  // YMM0-YMM15
+  REMIX_AVX,
+  // ZMM0-ZMM31
+  REMIX_AVX512,
+};
 struct RemixMmRegisters {
+  // Laid out using the natural layout according to `in_use`
+  // with no padding.
   uint8_t values[32 * 64];
-  uint8_t num_registers;
-  uint8_t register_bytes;
+  RemixMmRegistersInUse in_use;
 };
 /**
  * MM registers to stop at, when STOP_AT_TARGET is passed to remix_execute.

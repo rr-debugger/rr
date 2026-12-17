@@ -181,73 +181,80 @@ fun: \
         call restore_xmm_state
         vstmxcsr saved_mxcsr(%rip)
         vldmxcsr reference_mxcsr(%rip)
-        vpcmpeqq (remix_target_mm_registers + 0*64)(%rip),%zmm0,%k1
-        vpcmpeqq (remix_target_mm_registers + 1*64)(%rip),%zmm1,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 2*64)(%rip),%zmm2,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 3*64)(%rip),%zmm3,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 4*64)(%rip),%zmm4,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 5*64)(%rip),%zmm5,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 6*64)(%rip),%zmm6,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 7*64)(%rip),%zmm7,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 8*64)(%rip),%zmm8,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 9*64)(%rip),%zmm9,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 10*64)(%rip),%zmm10,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 11*64)(%rip),%zmm11,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 12*64)(%rip),%zmm12,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 13*64)(%rip),%zmm13,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 14*64)(%rip),%zmm14,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 15*64)(%rip),%zmm15,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 16*64)(%rip),%zmm16,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 17*64)(%rip),%zmm17,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 18*64)(%rip),%zmm18,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 19*64)(%rip),%zmm19,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 20*64)(%rip),%zmm20,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 21*64)(%rip),%zmm21,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 22*64)(%rip),%zmm22,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 23*64)(%rip),%zmm23,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 24*64)(%rip),%zmm24,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 25*64)(%rip),%zmm25,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 26*64)(%rip),%zmm26,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 27*64)(%rip),%zmm27,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 28*64)(%rip),%zmm28,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 29*64)(%rip),%zmm29,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 30*64)(%rip),%zmm30,%k2
-        kandw %k1,%k2,%k2
-        vpcmpeqq (remix_target_mm_registers + 31*64)(%rip),%zmm31,%k2
-        kandw %k1,%k2,%k2
-        kmovw %k2,%eax
-        cmp $0xFF,%al
+        /* Avoid using opmasks because saving and restoring them requires
+           different code on AVX512F and AVX512BW */
+        vmovdqu64 %zmm0,-64(%rsp)
+        vmovdqu64 %zmm1,-128(%rsp)
+        vxorps (remix_target_mm_registers + 0*64)(%rip),%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 1*64)(%rip),%zmm1,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 2*64)(%rip),%zmm2,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 3*64)(%rip),%zmm3,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 4*64)(%rip),%zmm4,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 5*64)(%rip),%zmm5,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 6*64)(%rip),%zmm6,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 7*64)(%rip),%zmm7,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 8*64)(%rip),%zmm8,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 9*64)(%rip),%zmm9,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 10*64)(%rip),%zmm10,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 11*64)(%rip),%zmm11,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 12*64)(%rip),%zmm12,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 13*64)(%rip),%zmm13,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 14*64)(%rip),%zmm14,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 15*64)(%rip),%zmm15,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 16*64)(%rip),%zmm16,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 17*64)(%rip),%zmm17,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 18*64)(%rip),%zmm18,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 19*64)(%rip),%zmm19,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 20*64)(%rip),%zmm20,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 21*64)(%rip),%zmm21,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 22*64)(%rip),%zmm22,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 23*64)(%rip),%zmm23,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 24*64)(%rip),%zmm24,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 25*64)(%rip),%zmm25,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 26*64)(%rip),%zmm26,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 27*64)(%rip),%zmm27,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 28*64)(%rip),%zmm28,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 29*64)(%rip),%zmm29,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 30*64)(%rip),%zmm30,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vxorps (remix_target_mm_registers + 31*64)(%rip),%zmm31,%zmm1
+        vorpd %zmm1,%zmm0,%zmm0
+        vextracti64x4 $1,%zmm0,%ymm1
+        vorpd %ymm1,%ymm0,%ymm0
+        vptest %ymm0,%ymm0
         sete %al
         movzb %al,%eax
+        vmovdqu64 -64(%rsp),%zmm0
+        vmovdqu64 -128(%rsp),%zmm1
         ret
         END_FUNCTION(match_zmm_regs)
 
@@ -258,36 +265,36 @@ fun: \
         vldmxcsr reference_mxcsr(%rip)
         vmovdqu %ymm0,-32(%rsp)
         vmovdqu %ymm1,-64(%rsp)
-        vxorps (remix_target_mm_registers + 0*64)(%rip),%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 1*64)(%rip),%ymm1,%ymm1
+        vxorps (remix_target_mm_registers + 0*32)(%rip),%ymm0,%ymm0
+        vxorps (remix_target_mm_registers + 1*32)(%rip),%ymm1,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 2*64)(%rip),%ymm2,%ymm1
+        vxorps (remix_target_mm_registers + 2*32)(%rip),%ymm2,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 3*64)(%rip),%ymm3,%ymm1
+        vxorps (remix_target_mm_registers + 3*32)(%rip),%ymm3,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 4*64)(%rip),%ymm4,%ymm1
+        vxorps (remix_target_mm_registers + 4*32)(%rip),%ymm4,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 5*64)(%rip),%ymm5,%ymm1
+        vxorps (remix_target_mm_registers + 5*32)(%rip),%ymm5,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 6*64)(%rip),%ymm6,%ymm1
+        vxorps (remix_target_mm_registers + 6*32)(%rip),%ymm6,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 7*64)(%rip),%ymm7,%ymm1
+        vxorps (remix_target_mm_registers + 7*32)(%rip),%ymm7,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 8*64)(%rip),%ymm8,%ymm1
+        vxorps (remix_target_mm_registers + 8*32)(%rip),%ymm8,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 9*64)(%rip),%ymm9,%ymm1
+        vxorps (remix_target_mm_registers + 9*32)(%rip),%ymm9,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 10*64)(%rip),%ymm10,%ymm1
+        vxorps (remix_target_mm_registers + 10*32)(%rip),%ymm10,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 11*64)(%rip),%ymm11,%ymm1
+        vxorps (remix_target_mm_registers + 11*32)(%rip),%ymm11,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 12*64)(%rip),%ymm12,%ymm1
+        vxorps (remix_target_mm_registers + 12*32)(%rip),%ymm12,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 13*64)(%rip),%ymm13,%ymm1
+        vxorps (remix_target_mm_registers + 13*32)(%rip),%ymm13,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 14*64)(%rip),%ymm14,%ymm1
+        vxorps (remix_target_mm_registers + 14*32)(%rip),%ymm14,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
-        vxorps (remix_target_mm_registers + 15*64)(%rip),%ymm15,%ymm1
+        vxorps (remix_target_mm_registers + 15*32)(%rip),%ymm15,%ymm1
         vorpd %ymm1,%ymm0,%ymm0
         vptest %ymm0,%ymm0
         sete %al
