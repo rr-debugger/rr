@@ -344,6 +344,20 @@ static void encode_immediate_aarch64(std::vector<uint32_t> &buff,
   }
 }
 
+// The fixed instructions of the aarch64 extended jump patch (see
+// encode_extended_jump_aarch64). Its unwind rules (aarch64_stub_reg_rows)
+// depend on them.
+// cmp x8, 1024
+static constexpr uint32_t aarch64_stub_cmp_x8 = 0xf110011f;
+// movk x8, preload_thread_locals >> 16, lsl 16
+static constexpr uint32_t aarch64_stub_movk_x8 = 0xf2ae0028;
+// stp x15, x30, [x8, stub_scratch_2 - preload_thread_locals]
+static constexpr uint32_t aarch64_stub_stp_x15_x30 = 0xa906f90f;
+// blr x30
+static constexpr uint32_t aarch64_stub_blr_x30 = 0xd63f03c0;
+// ldp x15, x30, [x15]
+static constexpr uint32_t aarch64_stub_ldp_x15_x30 = 0xa94079ef;
+
 /**
  * Encode the following assembly.
  *
@@ -373,19 +387,14 @@ static uint32_t encode_extended_jump_aarch64(std::vector<uint32_t> &buff,
                                              uint64_t target, uint64_t return_addr,
                                              uint32_t *_retaddr_idx = nullptr)
 {
-  // cmp x8, 1024
-  buff.push_back(0xf110011f);
+  buff.push_back(aarch64_stub_cmp_x8);
   uint32_t b_hi_idx = buff.size();
   buff.push_back(0); // place holder
-  // movk x8, preload_thread_locals >> 16, lsl 16
-  buff.push_back(0xf2ae0028);
-  // stp x15, x30, [x8, #104]
-  buff.push_back(0xa906f90f);
+  buff.push_back(aarch64_stub_movk_x8);
+  buff.push_back(aarch64_stub_stp_x15_x30);
   encode_immediate_aarch64(buff, 30, target);
-  // blr x30
-  buff.push_back(0xd63f03c0);
-  // ldp x15, x30, [x15]
-  buff.push_back(0xa94079ef);
+  buff.push_back(aarch64_stub_blr_x30);
+  buff.push_back(aarch64_stub_ldp_x15_x30);
   uint32_t ret_idx = buff.size();
   buff.push_back(0); // place holder
   // b.hi . + (ret_inst + 4 - .)
@@ -802,6 +811,114 @@ bool patch_syscall_with_hook_arch<X64Arch>(Monkeypatcher& patcher,
                                                                             fake_syscall_number);
 }
 
+// Fields of the aarch64 instructions above: Rd (or Rt), Rn, Rt2, the byte
+// offset of a 64-bit ldp/stp, and the shifted immediate of a movk.
+static constexpr uint32_t aarch64_rd(uint32_t inst) { return inst & 0x1f; }
+static constexpr uint32_t aarch64_rn(uint32_t inst) {
+  return (inst >> 5) & 0x1f;
+}
+static constexpr uint32_t aarch64_rt2(uint32_t inst) {
+  return (inst >> 10) & 0x1f;
+}
+static constexpr int64_t aarch64_pair_offset(uint32_t inst) {
+  return int64_t(int32_t(inst << 10) >> 25) * 8;
+}
+static constexpr uint64_t aarch64_movk_value(uint32_t inst) {
+  return uint64_t((inst >> 5) & 0xffff) << ((inst >> 21) & 3) * 16;
+}
+
+/**
+ * The register rules of the aarch64 extended jump patch (see
+ * encode_extended_jump_aarch64). The patch never changes sp, so the CFA is sp
+ * throughout. It changes x8, x15 and x30 to call the trampoline, which saves
+ * and restores all the other registers. Each row gives a register's rule from
+ * an instruction on, up to the register's next row. Rows count instructions
+ * from the start of the patch, or (after the variable-length move of the
+ * trampoline's address into x30) from the blr. Registers are DWARF register
+ * numbers, which are the instructions' register numbers. Each comment lists
+ * the instructions a row covers; before them (cmp; b.hi .Lnosys; movk x8),
+ * nothing has changed.
+ */
+struct Aarch64StubRegRow {
+  bool after_blr;
+  uint32_t index;
+  uint32_t reg;
+  PatchStubRegRule::Kind kind;
+  uint32_t base;
+  int64_t value;
+};
+static const Aarch64StubRegRow aarch64_stub_reg_rows[] = {
+  // stp x15, x30, [x8, #104]: the movk added preload_thread_locals to the
+  // syscall number in x8, which the cmp limits to 1024
+  { false, 3, 8, PatchStubRegRule::REG_PLUS, 8,
+    -(int64_t)aarch64_movk_value(aarch64_stub_movk_x8) },
+  // mov{z,k} x30, _syscall_hook_trampoline; blr x30: the stp saved x30
+  { false, 4, 30, PatchStubRegRule::DEREF_REG_PLUS, 8,
+    aarch64_pair_offset(aarch64_stub_stp_x15_x30) + 8 },
+  // ldp x15, x30, [x15]: the trampoline returned. It restored x8, and saved
+  // x15 and x30 where x15 points.
+  { true, 1, 8, PatchStubRegRule::SAME_VALUE, 0, 0 },
+  { true, 1, 15, PatchStubRegRule::DEREF_REG_PLUS, 15,
+    aarch64_pair_offset(aarch64_stub_ldp_x15_x30) },
+  { true, 1, 30, PatchStubRegRule::DEREF_REG_PLUS, 15,
+    aarch64_pair_offset(aarch64_stub_ldp_x15_x30) + 8 },
+  // b return_addr; .Lnosys: svc 0; b .-2
+  { true, 2, 15, PatchStubRegRule::SAME_VALUE, 0, 0 },
+  { true, 2, 30, PatchStubRegRule::SAME_VALUE, 0, 0 },
+};
+
+// Tie the rows to the instructions: their opcodes, and the registers the rows
+// name.
+static_assert((aarch64_stub_cmp_x8 & 0xffc0001f) == 0xf100001f && // cmp imm
+              aarch64_rn(aarch64_stub_cmp_x8) == 8 &&
+              (aarch64_stub_movk_x8 & 0xff800000) == 0xf2800000 && // movk
+              aarch64_rd(aarch64_stub_movk_x8) == 8 &&
+              // movk only sets bits that are zero in syscall numbers <= 1024
+              ((aarch64_stub_cmp_x8 >> 10) & 0xfff) <
+                  (uint64_t(1) << ((aarch64_stub_movk_x8 >> 21) & 3) * 16) &&
+              (aarch64_stub_stp_x15_x30 & 0xffc00000) == 0xa9000000 && // stp
+              aarch64_rd(aarch64_stub_stp_x15_x30) == 15 &&
+              aarch64_rt2(aarch64_stub_stp_x15_x30) == 30 &&
+              aarch64_rn(aarch64_stub_stp_x15_x30) == 8 &&
+              (aarch64_stub_blr_x30 & 0xfffffc1f) == 0xd63f0000 && // blr
+              aarch64_rn(aarch64_stub_blr_x30) == 30 &&
+              (aarch64_stub_ldp_x15_x30 & 0xffc00000) == 0xa9400000 && // ldp
+              aarch64_rd(aarch64_stub_ldp_x15_x30) == 15 &&
+              aarch64_rt2(aarch64_stub_ldp_x15_x30) == 30 &&
+              aarch64_rn(aarch64_stub_ldp_x15_x30) == 15,
+              "aarch64_stub_reg_rows doesn't match the instructions");
+
+/**
+ * Describe the aarch64 extended jump patch at |stub_addr| for the syscall
+ * instruction at |svc_addr|, whose contents (instructions and return address)
+ * are |insts|, for the trace, so that replay can give debuggers unwind info
+ * for it.
+ */
+static PatchStub describe_aarch64_stub(remote_ptr<uint8_t> stub_addr,
+                                       const vector<uint32_t>& insts,
+                                       remote_ptr<uint8_t> svc_addr) {
+  // The blr is followed by the ldp, the branch back, .Lnosys (svc; b) and
+  // the return address (two words).
+  size_t blr = insts.size() - 7;
+  DEBUG_ASSERT(insts[0] == aarch64_stub_cmp_x8 &&
+               insts[2] == aarch64_stub_movk_x8 &&
+               insts[3] == aarch64_stub_stp_x15_x30 &&
+               insts[blr] == aarch64_stub_blr_x30 &&
+               insts[blr + 1] == aarch64_stub_ldp_x15_x30);
+  PatchStub stub;
+  stub.start = stub_addr;
+  stub.size = insts.size() * sizeof(uint32_t);
+  stub.patch_addr = svc_addr;
+  stub.return_addr = svc_addr + 4;
+  stub.cfa_rules.push_back({ 0, PatchStubCfaRule::SP_PLUS, 0 });
+  for (const Aarch64StubRegRow& row : aarch64_stub_reg_rows) {
+    uint32_t index = row.after_blr ? blr + row.index : row.index;
+    stub.reg_rules.push_back(
+        { index * 4, row.reg, row.kind, row.base, row.value });
+  }
+  return stub;
+}
+
 template <>
 bool patch_syscall_with_hook_arch<ARM64Arch>(Monkeypatcher& patcher,
                                              RecordTask *t,
@@ -858,6 +975,9 @@ bool patch_syscall_with_hook_arch<ARM64Arch>(Monkeypatcher& patcher,
   write_and_record_bytes(t, svc_ip, 4, &b_inst, &ok);
   if (!ok) {
     LOG(warn) << "Couldn't write patch; errno=" << errno;
+  } else {
+    patcher.new_stubs.push_back(
+        describe_aarch64_stub(extended_jump_start, inst_buff, svc_ip));
   }
   return ok;
 }
@@ -868,8 +988,7 @@ static bool patch_syscall_with_hook(Monkeypatcher& patcher, RecordTask* t,
                                     remote_code_ptr ip_of_instruction,
                                     size_t instruction_length,
                                     uint32_t fake_syscall_number) {
-  // Only describe the stub this patch creates. (aarch64 stubs aren't
-  // described yet.)
+  // Only describe the stub this patch creates.
   patcher.new_stubs.clear();
   RR_ARCH_FUNCTION(patch_syscall_with_hook_arch, t->arch(), patcher, t, hook,
                    ip_of_instruction, instruction_length, fake_syscall_number);

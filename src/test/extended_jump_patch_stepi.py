@@ -1,5 +1,5 @@
 from util import *
-import re
+import platform, re
 
 breakpoint = breakpoint_at_function('breakpoint')
 cont()
@@ -25,8 +25,13 @@ for i in range(40):
 else:
     failed('never stepped into an extended jump patch')
 
+# Before LLDB 21, LLDB can't find the return address of a leaf function, like
+# syscall() on aarch64, in a frame other than the innermost one.
+leaf_caller_unwinds = (debugger_type != 'LLDB' or
+                       platform.machine() != 'aarch64' or
+                       get_lldb_version() >= 21)
 backtrace()
-expect_debugger('[ `]main')
+expect_debugger('[ `]main' if leaf_caller_unwinds else '[ `]syscall')
 expect_debugger(r'\(rr\)')
 
 # Leave the patch.

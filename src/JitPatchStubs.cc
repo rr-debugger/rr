@@ -3,7 +3,10 @@
 #include "JitPatchStubs.h"
 
 #include <elf.h>
+#include <stdint.h>
 #include <string.h>
+
+#include <algorithm>
 
 #include "log.h"
 
@@ -21,25 +24,27 @@ enum {
   DW_CFA_same_value = 0x08,
   DW_CFA_def_cfa = 0x0c,
   DW_CFA_def_cfa_expression = 0x0f,
+  DW_CFA_expression = 0x10,
   DW_CFA_val_offset = 0x14,
   DW_CFA_val_expression = 0x16,
   DW_CFA_advance_loc = 0x40,
   DW_OP_deref = 0x06,
   DW_OP_constu = 0x10,
   DW_OP_breg0 = 0x70,
+  DW_OP_bregx = 0x92,
   DW_EH_PE_absptr = 0x00,
 };
 
 struct ArchInfo {
   bool is_64;
   uint16_t machine;
-  // DWARF register numbers.
+  // DWARF register numbers. The return address column is the caller's pc.
   int sp_reg;
   int ra_reg;
   int data_align;
-  // The registers the stubs don't change (as far as the patched code can
-  // tell). Unwinding gives the caller the stub's values for these. sp and pc
-  // have their own rules, and other registers are left unspecified.
+  // The registers that have the stub's values in the caller, unless the
+  // stub's register rules say otherwise. sp and pc have their own rules, and
+  // other registers are left unspecified.
   vector<int> same_value_regs;
 };
 
@@ -61,6 +66,18 @@ bool get_arch_info(SupportedArch arch, ArchInfo* info) {
       // 9, xmm0-7 are 21-28.
       *info = { false, EM_386, 4, 8, -4, { 0, 1, 2, 3, 5, 6, 7, 9 } };
       for (int r = 21; r <= 28; ++r) {
+        info->same_value_regs.push_back(r);
+      }
+      return true;
+    case aarch64:
+      // x0-x30 are 0-30, sp is 31, pc is 32, v0-v31 are 64-95. The return
+      // address column is pc, not x30: the caller's x30 is its own (e.g. a
+      // leaf function's return address), so it needs its own rule.
+      *info = { true, EM_AARCH64, 31, 32, -8, {} };
+      for (int r = 0; r <= 30; ++r) {
+        info->same_value_regs.push_back(r);
+      }
+      for (int r = 64; r <= 95; ++r) {
         info->same_value_regs.push_back(r);
       }
       return true;
@@ -117,6 +134,74 @@ void cfa_expression(Buf& b, const Buf& expr) {
   b.bytes(expr.data.data(), expr.size());
 }
 
+// DW_CFA_expression or DW_CFA_val_expression |op| for |reg|.
+void reg_expression(Buf& b, uint8_t op, uint32_t reg, const Buf& expr) {
+  b.u8(op);
+  b.uleb(reg);
+  b.uleb(expr.size());
+  b.bytes(expr.data.data(), expr.size());
+}
+
+// Push |reg| + |offset|.
+void breg(Buf& expr, uint32_t reg, int64_t offset) {
+  if (reg < 32) {
+    expr.u8(DW_OP_breg0 + reg);
+  } else {
+    expr.u8(DW_OP_bregx);
+    expr.uleb(reg);
+  }
+  expr.sleb(offset);
+}
+
+void cfa_rule(Buf& b, const ArchInfo& a, const PatchStubCfaRule& rule) {
+  Buf expr;
+  switch (rule.kind) {
+    case PatchStubCfaRule::SP_PLUS:
+      if (rule.value >= 0) {
+        b.u8(DW_CFA_def_cfa);
+        b.uleb(a.sp_reg);
+        b.uleb(rule.value);
+        return;
+      }
+      breg(expr, a.sp_reg, rule.value);
+      break;
+    case PatchStubCfaRule::DEREF_SP_PLUS:
+      breg(expr, a.sp_reg, rule.value);
+      expr.u8(DW_OP_deref);
+      break;
+    case PatchStubCfaRule::DEREF_ADDR:
+      expr.u8(DW_OP_constu);
+      expr.uleb((uint64_t)rule.value);
+      expr.u8(DW_OP_deref);
+      break;
+  }
+  cfa_expression(b, expr);
+}
+
+void reg_rule(Buf& b, const PatchStubRegRule& rule) {
+  Buf expr;
+  switch (rule.kind) {
+    case PatchStubRegRule::SAME_VALUE:
+      b.u8(DW_CFA_same_value);
+      b.uleb(rule.reg);
+      return;
+    case PatchStubRegRule::REG_PLUS:
+      breg(expr, rule.base, rule.value);
+      reg_expression(b, DW_CFA_val_expression, rule.reg, expr);
+      return;
+    case PatchStubRegRule::DEREF_REG_PLUS:
+      // The register is saved at base + value.
+      breg(expr, rule.base, rule.value);
+      reg_expression(b, DW_CFA_expression, rule.reg, expr);
+      return;
+    case PatchStubRegRule::DEREF_ADDR:
+      expr.u8(DW_OP_constu);
+      expr.uleb((uint64_t)rule.value);
+      reg_expression(b, DW_CFA_expression, rule.reg, expr);
+      return;
+  }
+}
+
 void advance(Buf& b, uint32_t delta) {
   if (delta == 0) {
     return;
@@ -144,14 +229,19 @@ void finish_entry(Buf& b, size_t start, size_t addr_size) {
 }
 
 vector<uint8_t> build_eh_frame(const ArchInfo& a,
-                               const vector<const PatchStub*>& stubs) {
+                               const vector<const PatchStub*>& stubs,
+                               bool signal_frames) {
   size_t addr_size = a.is_64 ? 8 : 4;
   Buf b;
   size_t cie = b.size();
   b.u32(0); // length
   b.u32(0); // CIE id
   b.u8(1);  // version
-  b.bytes("zR", 3);
+  if (signal_frames) {
+    b.bytes("zRS", 4);
+  } else {
+    b.bytes("zR", 3);
+  }
   b.uleb(1); // code alignment factor
   b.sleb(a.data_align);
   b.u8(a.ra_reg);
@@ -183,37 +273,31 @@ vector<uint8_t> build_eh_frame(const ArchInfo& a,
     b.uleb(ra.size());
     b.bytes(ra.data.data(), ra.size());
 
+    // The CFA rules and the register rules, in offset order.
+    const vector<PatchStubCfaRule>& cfa_rules = stub->cfa_rules;
+    const vector<PatchStubRegRule>& reg_rules = stub->reg_rules;
+    size_t c = 0;
+    size_t r = 0;
     uint32_t loc = 0;
-    for (const PatchStubCfaRule& rule : stub->cfa_rules) {
-      if (rule.offset < loc || rule.offset >= stub->size) {
+    while (c < cfa_rules.size() || r < reg_rules.size()) {
+      uint32_t offset = UINT32_MAX;
+      if (c < cfa_rules.size()) {
+        offset = cfa_rules[c].offset;
+      }
+      if (r < reg_rules.size()) {
+        offset = min(offset, reg_rules[r].offset);
+      }
+      if (offset < loc || offset >= stub->size) {
         break;
       }
-      advance(b, rule.offset - loc);
-      loc = rule.offset;
-      Buf expr;
-      switch (rule.kind) {
-        case PatchStubCfaRule::SP_PLUS:
-          if (rule.value >= 0) {
-            b.u8(DW_CFA_def_cfa);
-            b.uleb(a.sp_reg);
-            b.uleb(rule.value);
-            continue;
-          }
-          expr.u8(DW_OP_breg0 + a.sp_reg);
-          expr.sleb(rule.value);
-          break;
-        case PatchStubCfaRule::DEREF_SP_PLUS:
-          expr.u8(DW_OP_breg0 + a.sp_reg);
-          expr.sleb(rule.value);
-          expr.u8(DW_OP_deref);
-          break;
-        case PatchStubCfaRule::DEREF_ADDR:
-          expr.u8(DW_OP_constu);
-          expr.uleb((uint64_t)rule.value);
-          expr.u8(DW_OP_deref);
-          break;
+      advance(b, offset - loc);
+      loc = offset;
+      for (; c < cfa_rules.size() && cfa_rules[c].offset == loc; ++c) {
+        cfa_rule(b, a, cfa_rules[c]);
       }
-      cfa_expression(b, expr);
+      for (; r < reg_rules.size() && reg_rules[r].offset == loc; ++r) {
+        reg_rule(b, reg_rules[r]);
+      }
     }
     finish_entry(b, fde, addr_size);
   }
@@ -225,8 +309,9 @@ const char stub_symbol_name[] = "rr_extended_jump_patch";
 
 template <typename Ehdr, typename Shdr, typename Sym>
 vector<uint8_t> build_elf(const ArchInfo& a,
-                          const vector<const PatchStub*>& stubs) {
-  vector<uint8_t> eh_frame = build_eh_frame(a, stubs);
+                          const vector<const PatchStub*>& stubs,
+                          bool signal_frames) {
+  vector<uint8_t> eh_frame = build_eh_frame(a, stubs, signal_frames);
 
   // A NOBITS .text section for each group of nearby stubs (in practice, each
   // stub page), so that debuggers attribute the stubs' addresses to us.
@@ -361,15 +446,17 @@ vector<uint8_t> build_elf(const ArchInfo& a,
 } // namespace
 
 vector<uint8_t> jit_image_for_patch_stubs(
-    SupportedArch arch, const vector<const PatchStub*>& stubs) {
+    SupportedArch arch, const vector<const PatchStub*>& stubs,
+    bool signal_frames) {
   ArchInfo a;
   if (stubs.empty() || !get_arch_info(arch, &a)) {
     return vector<uint8_t>();
   }
   if (a.is_64) {
-    return build_elf<Elf64_Ehdr, Elf64_Shdr, Elf64_Sym>(a, stubs);
+    return build_elf<Elf64_Ehdr, Elf64_Shdr, Elf64_Sym>(a, stubs,
+                                                        signal_frames);
   }
-  return build_elf<Elf32_Ehdr, Elf32_Shdr, Elf32_Sym>(a, stubs);
+  return build_elf<Elf32_Ehdr, Elf32_Shdr, Elf32_Sym>(a, stubs, signal_frames);
 }
 
 } // namespace rr

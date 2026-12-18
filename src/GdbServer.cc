@@ -371,7 +371,11 @@ Registers GdbServer::regs_for_debugger(Task* t) {
   if (jit.stopped_task.tid() && t->tuid() == jit.stopped_task) {
     // The task seems to have called __jit_debug_register_code from its pc.
     r.set_ip(t->vm()->jit_register_code());
-    r.set_sp(jit.fake_sp);
+    if (r.arch() == aarch64) {
+      r.set_x(30, jit.return_pc.register_value());
+    } else {
+      r.set_sp(jit.fake_sp);
+    }
   }
   return r;
 }
@@ -410,7 +414,13 @@ bool GdbServer::add_jit_entry(Task* t) {
       stubs.push_back(&stub);
     }
   }
-  vector<uint8_t> image = jit_image_for_patch_stubs(t->arch(), stubs);
+  // On aarch64 the patched code's return address can still be in x30 (in a
+  // leaf function), and LLDB only reads x30 in a frame above frame 0 when the
+  // frame below it is a signal (trap handler) frame. gdb reads it anyway, and
+  // shows signal frames as "<signal handler called>".
+  bool signal_frames = t->arch() == aarch64 && dbg->debugger_is_lldb();
+  vector<uint8_t> image =
+      jit_image_for_patch_stubs(t->arch(), stubs, signal_frames);
   if (image.empty()) {
     return false;
   }
@@ -455,8 +465,9 @@ void GdbServer::intercept_jit_mem_request(Task* target, const GdbRequest& req,
   if (descriptor_addr.is_null() ||
       req.mem().addr >= descriptor_addr.as_int() + descriptor_size ||
       req.mem().addr + result->size() <= descriptor_addr.as_int()) {
-    // Not a descriptor read. Maybe the return address of our fake call.
-    if (jit.stopped_task.tid() && jit.vm == target->vm()->uid()) {
+    // Not a descriptor read. Maybe the return address our fake call pushed.
+    if (jit.stopped_task.tid() && jit.vm == target->vm()->uid() &&
+        target->arch() != aarch64) {
       uint64_t return_pc = jit.return_pc.register_value();
       overlay_mem(req, result, jit.fake_sp, &return_pc, word);
     }
@@ -498,7 +509,9 @@ bool GdbServer::maybe_report_jit_event(Task* t) {
   jit.action_flag = JIT_REGISTER_FN;
   jit.stopped_task = t->tuid();
   jit.return_pc = t->ip();
-  jit.fake_sp = t->regs().sp() - word_size(t->arch());
+  // An x86 call pushes the return address; aarch64's bl puts it in x30.
+  jit.fake_sp = t->arch() == aarch64 ? t->regs().sp()
+                                     : t->regs().sp() - word_size(t->arch());
   memset(&stop_siginfo, 0, sizeof(stop_siginfo));
   stop_siginfo.si_signo = SIGTRAP;
   notify_stop_internal(timeline_->current_session(), extended_task_id(t),

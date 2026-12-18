@@ -130,10 +130,35 @@ struct PatchStubCfaRule {
 };
 
 /**
+ * How to find the patched code's value of a register that an extended jump
+ * patch changes, at the patch's instructions starting at |offset| (up to the
+ * next rule for the same register, or the end of the patch). |reg| and |base|
+ * are DWARF register numbers.
+ */
+struct PatchStubRegRule {
+  enum Kind {
+    // reg has the patch's value (the patch hasn't changed it, or restored it)
+    SAME_VALUE,
+    // reg = base + value
+    REG_PLUS,
+    // reg = *(base + value)
+    DEREF_REG_PLUS,
+    // reg = *value
+    DEREF_ADDR,
+  };
+  uint32_t offset;
+  uint32_t reg;
+  Kind kind;
+  uint32_t base;
+  int64_t value;
+};
+
+/**
  * An extended jump patch created by a patch event, and what a debugger needs
  * to unwind out of it. While a thread executes it, the caller is the patched
- * code at |return_addr|, with the patched code's registers and the stack
- * pointer given by |cfa_rules|.
+ * code at |return_addr|, with the stack pointer given by |cfa_rules|, the
+ * registers given by |reg_rules|, and the patch's values of the other
+ * registers.
  */
 struct PatchStub {
   remote_ptr<uint8_t> start;
@@ -141,7 +166,9 @@ struct PatchStub {
   // The start and the end of the patched code region.
   remote_ptr<uint8_t> patch_addr;
   remote_ptr<uint8_t> return_addr;
+  // Sorted by offset.
   std::vector<PatchStubCfaRule> cfa_rules;
+  std::vector<PatchStubRegRule> reg_rules;
 };
 
 struct PatchSyscallEvent {

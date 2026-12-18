@@ -345,8 +345,9 @@ private:
     std::vector<remote_ptr<void>> entries;
     uint32_t action_flag = 0;
     remote_ptr<void> relevant_entry;
-    // While we report the task stopped at __jit_debug_register_code: the task
-    // and its real pc, which the debugger sees as the return address.
+    // While we report the task stopped at __jit_debug_register_code: the task,
+    // its real pc, which the debugger sees as the return address (at fake_sp
+    // on x86, in x30 on aarch64), and the stack pointer it sees.
     TaskUid stopped_task;
     remote_code_ptr return_pc;
     remote_ptr<void> fake_sp;

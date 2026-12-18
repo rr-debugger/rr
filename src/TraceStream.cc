@@ -340,6 +340,38 @@ static PatchStubCfaRule::Kind from_trace_cfa_kind(
   return PatchStubCfaRule::SP_PLUS;
 }
 
+static trace::PatchStubRegRule::Kind to_trace_reg_kind(
+    PatchStubRegRule::Kind kind) {
+  switch (kind) {
+    case PatchStubRegRule::SAME_VALUE:
+      return trace::PatchStubRegRule::Kind::SAME_VALUE;
+    case PatchStubRegRule::REG_PLUS:
+      return trace::PatchStubRegRule::Kind::REG_PLUS;
+    case PatchStubRegRule::DEREF_REG_PLUS:
+      return trace::PatchStubRegRule::Kind::DEREF_REG_PLUS;
+    case PatchStubRegRule::DEREF_ADDR:
+      return trace::PatchStubRegRule::Kind::DEREF_ADDR;
+  }
+  FATAL() << "Unknown register rule kind";
+  return trace::PatchStubRegRule::Kind::SAME_VALUE;
+}
+
+static PatchStubRegRule::Kind from_trace_reg_kind(
+    trace::PatchStubRegRule::Kind kind) {
+  switch (kind) {
+    case trace::PatchStubRegRule::Kind::SAME_VALUE:
+      return PatchStubRegRule::SAME_VALUE;
+    case trace::PatchStubRegRule::Kind::REG_PLUS:
+      return PatchStubRegRule::REG_PLUS;
+    case trace::PatchStubRegRule::Kind::DEREF_REG_PLUS:
+      return PatchStubRegRule::DEREF_REG_PLUS;
+    case trace::PatchStubRegRule::Kind::DEREF_ADDR:
+      return PatchStubRegRule::DEREF_ADDR;
+  }
+  FATAL() << "Unknown register rule kind in trace";
+  return PatchStubRegRule::SAME_VALUE;
+}
+
 static trace::SyscallState to_trace_syscall_state(SyscallState state) {
   switch (state) {
     case ENTERING_SYSCALL_PTRACE:
@@ -506,6 +538,17 @@ void TraceWriter::write_frame(RecordTask* t, const Event& ev,
           rules[i].setOffset(r.offset);
           rules[i].setKind(to_trace_cfa_kind(r.kind));
           rules[i].setValue(r.value);
+        }
+        if (!stub.reg_rules.empty()) {
+          auto reg_rules = s.initRegRules(stub.reg_rules.size());
+          for (size_t i = 0; i < stub.reg_rules.size(); ++i) {
+            const PatchStubRegRule& r = stub.reg_rules[i];
+            reg_rules[i].setOffset(r.offset);
+            reg_rules[i].setReg(r.reg);
+            reg_rules[i].setKind(to_trace_reg_kind(r.kind));
+            reg_rules[i].setBase(r.base);
+            reg_rules[i].setValue(r.value);
+          }
         }
       }
       break;
@@ -814,6 +857,11 @@ TraceFrame TraceReader::read_frame(FrameTime skip_before) {
     for (auto r : s.getCfaRules()) {
       stub.cfa_rules.push_back(
           { r.getOffset(), from_trace_cfa_kind(r.getKind()), r.getValue() });
+    }
+    for (auto r : s.getRegRules()) {
+      stub.reg_rules.push_back({ r.getOffset(), r.getReg(),
+                                 from_trace_reg_kind(r.getKind()), r.getBase(),
+                                 r.getValue() });
     }
     ret.ev.PatchSyscall().stubs.push_back(std::move(stub));
   }
