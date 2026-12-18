@@ -22,6 +22,7 @@
 #include "ThreadGroup.h"
 #include "core.h"
 #include "fast_forward.h"
+#include "gather_scatter.h"
 #include "kernel_abi.h"
 #include "kernel_metadata.h"
 #include "log.h"
@@ -1352,6 +1353,26 @@ Completion ReplaySession::emulate_async_signal(
     }
     did_set_bpf_breakpoint = false;
 
+    /* A gather or scatter interrupted partway through: which of its
+     * elements replay finishes when single-stepped depends on things
+     * that aren't recorded (e.g. which pages are resident), so do the
+     * elements that were done during recording ourselves rather than
+     * stepping into the instruction. */
+    if (!at_target && !in_syscallbuf && ticks_left == 0 &&
+        t->regs().matches(regs) &&
+        emulate_partial_gather_scatter(t, extra_regs)) {
+      at_target = is_same_execution_point(t, regs, extra_regs, ticks_left,
+                                          &mismatched_regs,
+                                          &mismatched_regs_ptr, in_syscallbuf);
+      ASSERT(t, at_target);
+      if (t->vm()->has_any_watchpoint_changes()) {
+        /* The emulated elements hit a watchpoint. Stop here for the
+         * debugger, before the signal is delivered, as a trap from the
+         * instruction would have. Resuming finds us at the target. */
+        return INCOMPLETE;
+      }
+    }
+
     if (at_target) {
       /* Case (2) above: done. */
       return COMPLETE;
@@ -2488,6 +2509,11 @@ ReplayResult ReplaySession::replay_step(const StepConstraints& constraints) {
     ASSERT(t,
            !result.break_status.singlestep_complete ||
                constraints.is_singlestep());
+    if (result.break_status.watchpoints_hit.empty()) {
+      // Watchpoints hit by accesses rr did itself (e.g. emulating a
+      // gather/scatter) aren't explained by a trap.
+      check_for_watchpoint_changes(t, result.break_status);
+    }
 
     check_approaching_ticks_target(t, constraints, result.break_status);
     result.did_fast_forward = fast_forward_status.did_fast_forward;
