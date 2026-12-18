@@ -110,9 +110,73 @@ struct DeschedEvent {
   remote_ptr<const struct syscallbuf_record> rec;
 };
 
+/**
+ * How to find the stack pointer of the patched code (the CFA) at the
+ * instructions of an extended jump patch starting at |offset| (up to the next
+ * rule's offset, or the end of the patch).
+ */
+struct PatchStubCfaRule {
+  enum Kind {
+    // CFA = sp + value
+    SP_PLUS,
+    // CFA = *(sp + value)
+    DEREF_SP_PLUS,
+    // CFA = *value
+    DEREF_ADDR,
+  };
+  uint32_t offset;
+  Kind kind;
+  int64_t value;
+};
+
+/**
+ * How to find the patched code's value of a register that an extended jump
+ * patch changes, at the patch's instructions starting at |offset| (up to the
+ * next rule for the same register, or the end of the patch). |reg| and |base|
+ * are DWARF register numbers.
+ */
+struct PatchStubRegRule {
+  enum Kind {
+    // reg has the patch's value (the patch hasn't changed it, or restored it)
+    SAME_VALUE,
+    // reg = base + value
+    REG_PLUS,
+    // reg = *(base + value)
+    DEREF_REG_PLUS,
+    // reg = *value
+    DEREF_ADDR,
+  };
+  uint32_t offset;
+  uint32_t reg;
+  Kind kind;
+  uint32_t base;
+  int64_t value;
+};
+
+/**
+ * An extended jump patch created by a patch event, and what a debugger needs
+ * to unwind out of it. While a thread executes it, the caller is the patched
+ * code at |return_addr|, with the stack pointer given by |cfa_rules|, the
+ * registers given by |reg_rules|, and the patch's values of the other
+ * registers.
+ */
+struct PatchStub {
+  remote_ptr<uint8_t> start;
+  uint32_t size = 0;
+  // The start and the end of the patched code region.
+  remote_ptr<uint8_t> patch_addr;
+  remote_ptr<uint8_t> return_addr;
+  // Sorted by offset.
+  std::vector<PatchStubCfaRule> cfa_rules;
+  std::vector<PatchStubRegRule> reg_rules;
+};
+
 struct PatchSyscallEvent {
   PatchSyscallEvent() : patch_trapping_instruction(false),
     patch_after_syscall(false), patch_vsyscall(false) {}
+  // The extended jump patch the patch created, if any (and if the recording
+  // rr described it).
+  std::vector<PatchStub> stubs;
   // If true, this patch is for a trapping instruction, not a real syscall
   bool patch_trapping_instruction;
   // If true, this patch event comes after a syscall (whereas usually they
@@ -299,6 +363,8 @@ static const syscall_interruption_t interrupted;
 struct Event {
   Event() : event_type(EV_UNASSIGNED) {}
   Event(const DeschedEvent& ev) : event_type(EV_DESCHED), desched(ev) {}
+  Event(const PatchSyscallEvent& ev)
+      : event_type(EV_PATCH_SYSCALL), patch(ev) {}
   Event(EventType type, const SignalEvent& ev) : event_type(type), signal(ev) {}
   Event(const SyscallbufFlushEvent& ev)
       : event_type(EV_SYSCALLBUF_FLUSH), syscallbuf_flush(ev) {}
@@ -399,13 +465,7 @@ struct Event {
   static Event noop() { return Event(EV_NOOP); }
   static Event trace_termination() { return Event(EV_TRACE_TERMINATION); }
   static Event instruction_trap() { return Event(EV_INSTRUCTION_TRAP); }
-  static Event patch_syscall() {
-    auto ev = Event(EV_PATCH_SYSCALL);
-    ev.PatchSyscall().patch_after_syscall = false;
-    ev.PatchSyscall().patch_vsyscall = false;
-    ev.PatchSyscall().patch_trapping_instruction = false;
-    return ev;
-  }
+  static Event patch_syscall() { return Event(PatchSyscallEvent()); }
   static Event sched() {
     auto ev = Event(EV_SCHED);
     ev.Sched().in_syscallbuf_syscall_hook = remote_code_ptr();

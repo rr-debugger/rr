@@ -21,6 +21,7 @@
 #include "ElfReader.h"
 #include "Event.h"
 #include "DebuggerExtensionCommandHandler.h"
+#include "JitPatchStubs.h"
 #include "GdbServerExpression.h"
 #include "GdbServerRegister.h"
 #include "ReplaySession.h"
@@ -282,22 +283,30 @@ void GdbServer::maybe_intercept_mem_request(Task* target, const GdbRequest& req,
    * address and sets a breakpoint there, potentially corrupting program data.
    * gdb sometimes reads a whole block of memory around the stack pointer so
    * handle cases where the top-of-stack word is contained in a larger range.
+   * Not for the stubs we've described through the JIT interface: the
+   * debugger has unwind info for those, and the word at $sp can be a real
+   * return address (e.g. when the patched code is in a function that keeps
+   * its return address at the top of the stack, like i386
+   * __kernel_vsyscall).
    */
   size_t size = word_size(target->arch());
   if (target->regs().sp().as_int() >= req.mem_.addr &&
       target->regs().sp().as_int() + size <= req.mem_.addr + result->size() &&
-      is_in_patch_stubs(target, target->ip())) {
+      is_in_patch_stubs(target, target->ip()) &&
+      !jit_describes(target, target->ip())) {
     memset(result->data() + target->regs().sp().as_int() - req.mem_.addr, 0,
            size);
   }
+  intercept_jit_mem_request(target, req, result);
 }
 
-static vector<GdbServerConnection::ThreadInfo> thread_info(const Session& session) {
+vector<GdbServerConnection::ThreadInfo> GdbServer::thread_info(
+    const Session& session) {
   vector<GdbServerConnection::ThreadInfo> threads;
   for (auto& kv : session.tasks()) {
     threads.push_back({
       extended_task_id(kv.second),
-      kv.second->regs().ip().register_value()
+      regs_for_debugger(kv.second).ip().register_value()
     });
   }
   return threads;
@@ -307,6 +316,241 @@ void GdbServer::notify_stop_internal(const Session& session,
                                      ExtendedTaskId which, int sig,
                                      const string& reason) {
   dbg->notify_stop(which, sig, thread_info(session), reason);
+}
+
+static RunCommand compute_run_command_from_actions(Task* t,
+                                                   const GdbRequest& req,
+                                                   int* signal_to_deliver);
+
+// The GDB JIT interface's actions (jit_actions_t).
+enum { JIT_NOACTION = 0, JIT_REGISTER_FN = 1 };
+
+static void put_word(vector<uint8_t>& buf, size_t offset, uint64_t value,
+                     size_t size) {
+  memcpy(buf.data() + offset, &value, size);
+}
+
+/* The offset of jit_code_entry::symfile_size, a uint64_t after three
+ * pointers. On x86 a uint64_t is 4-byte aligned. */
+static size_t jit_entry_symfile_size_offset(SupportedArch arch) {
+  size_t align = arch == x86 ? 4 : 8;
+  return (3 * word_size(arch) + align - 1) / align * align;
+}
+
+/* Copy |value| (|size| bytes at |addr|) over the part of the memory read
+ * |result| (of |req|) that it overlaps. */
+static void overlay_mem(const GdbRequest& req, vector<uint8_t>* result,
+                        remote_ptr<void> addr, const void* value,
+                        size_t size) {
+  uint64_t start = max(req.mem().addr, (uintptr_t)addr.as_int());
+  uint64_t end = min(req.mem().addr + result->size(), addr.as_int() + size);
+  if (start < end) {
+    memcpy(result->data() + (start - req.mem().addr),
+           (const uint8_t*)value + (start - addr.as_int()), end - start);
+  }
+}
+
+void GdbServer::reset_jit_state() {
+  for (remote_ptr<void> entry : jit.entries) {
+    free_debugger_mem(debuggee_tguid, entry);
+  }
+  jit = JitState();
+}
+
+bool GdbServer::jit_describes(Task* t, remote_code_ptr ip) {
+  if (jit.vm != t->vm()->uid()) {
+    return false;
+  }
+  const PatchStub* stub =
+      t->vm()->patch_stub_containing(ip.to_data_ptr<void>());
+  return stub && jit.described.count(stub->start);
+}
+
+Registers GdbServer::regs_for_debugger(Task* t) {
+  Registers r = t->regs();
+  if (jit.stopped_task.tid() && t->tuid() == jit.stopped_task) {
+    // The task seems to have called __jit_debug_register_code from its pc.
+    r.set_ip(t->vm()->jit_register_code());
+    if (r.arch() == aarch64) {
+      r.set_x(30, jit.return_pc.register_value());
+    } else {
+      r.set_sp(jit.fake_sp);
+    }
+  }
+  return r;
+}
+
+/**
+ * Add a JIT entry for the extended jump patches of |t|'s address space that
+ * the entries don't describe yet, and make it the descriptor's relevant
+ * entry. Returns false if there are none, or we can't.
+ */
+bool GdbServer::add_jit_entry(Task* t) {
+  if (!timeline_ || t->thread_group()->tguid() != debuggee_tguid) {
+    return false;
+  }
+  AddressSpace* vm = t->vm().get();
+  if (vm->jit_descriptor().is_null() || vm->jit_register_code().is_null()) {
+    return false;
+  }
+  if (jit.vm != vm->uid()) {
+    // A new address space (exec): the debugger has forgotten the old one's
+    // entries.
+    reset_jit_state();
+    jit.vm = vm->uid();
+  }
+  // Replay recreates the same patches in the same order, so (e.g. after
+  // reverse execution) there can only be new ones if there are more than
+  // we've looked at.
+  if (vm->patch_stubs().size() <= jit.considered.size()) {
+    return false;
+  }
+  vector<const PatchStub*> stubs;
+  for (const auto& kv : vm->patch_stubs()) {
+    const PatchStub& stub = kv.second;
+    if (jit.considered.insert(stub.start).second &&
+        !stub.cfa_rules.empty() &&
+        vm->patch_stub_containing(stub.start) == &stub) {
+      stubs.push_back(&stub);
+    }
+  }
+  // On aarch64 the patched code's return address can still be in x30 (in a
+  // leaf function), and LLDB only reads x30 in a frame above frame 0 when the
+  // frame below it is a signal (trap handler) frame. gdb reads it anyway, and
+  // shows signal frames as "<signal handler called>".
+  bool signal_frames = t->arch() == aarch64 && dbg->debugger_is_lldb();
+  vector<uint8_t> image =
+      jit_image_for_patch_stubs(t->arch(), stubs, signal_frames);
+  if (image.empty()) {
+    return false;
+  }
+
+  // The jit_code_entry, followed by the image.
+  size_t word = word_size(t->arch());
+  size_t image_offset = 32;
+  vector<uint8_t> block(image_offset + image.size(), 0);
+  remote_ptr<void> entry =
+      allocate_debugger_mem(debuggee_tguid, block.size(), PROT_READ);
+  if (entry.is_null()) {
+    return false;
+  }
+  remote_ptr<void> prev = jit.entries.empty() ? nullptr : jit.entries.back();
+  put_word(block, word, prev.as_int(), word);
+  put_word(block, 2 * word, (entry + image_offset).as_int(), word);
+  put_word(block, jit_entry_symfile_size_offset(t->arch()), image.size(), 8);
+  memcpy(block.data() + image_offset, image.data(), image.size());
+  write_debugger_mem(debuggee_tguid, MemoryRange(entry, block.size()),
+                     block.data());
+  if (!prev.is_null()) {
+    vector<uint8_t> next(word, 0);
+    put_word(next, 0, entry.as_int(), word);
+    write_debugger_mem(debuggee_tguid, MemoryRange(prev, word), next.data());
+  }
+  jit.entries.push_back(entry);
+  for (const PatchStub* stub : stubs) {
+    jit.described.insert(stub->start);
+  }
+  jit.relevant_entry = entry;
+  LOG(debug) << "Describing " << stubs.size()
+             << " extended jump patches to the debugger in JIT entry "
+             << entry;
+  return true;
+}
+
+void GdbServer::intercept_jit_mem_request(Task* target, const GdbRequest& req,
+                                          vector<uint8_t>* result) {
+  remote_ptr<void> descriptor_addr = target->vm()->jit_descriptor();
+  size_t word = word_size(target->arch());
+  size_t descriptor_size = 8 + 2 * word;
+  if (descriptor_addr.is_null() ||
+      req.mem().addr >= descriptor_addr.as_int() + descriptor_size ||
+      req.mem().addr + result->size() <= descriptor_addr.as_int()) {
+    // Not a descriptor read. Maybe the return address our fake call pushed.
+    if (jit.stopped_task.tid() && jit.vm == target->vm()->uid() &&
+        target->arch() != aarch64) {
+      uint64_t return_pc = jit.return_pc.register_value();
+      overlay_mem(req, result, jit.fake_sp, &return_pc, word);
+    }
+    return;
+  }
+  if (jit.entries.empty() && !jit.stopped_task.tid()) {
+    // The debugger's first look at the descriptor, when it walks the whole
+    // list (gdb's jit_inferior_init, LLDB's JITLoaderGDB::SetJITBreakpoint),
+    // e.g. after attaching in the middle of the recording.
+    add_jit_entry(target);
+  }
+  if (jit.vm != target->vm()->uid() || jit.entries.empty()) {
+    return;
+  }
+  vector<uint8_t> descriptor(descriptor_size, 0);
+  uint32_t version = 1;
+  memcpy(descriptor.data(), &version, 4);
+  memcpy(descriptor.data() + 4, &jit.action_flag, 4);
+  put_word(descriptor, 8, jit.relevant_entry.as_int(), word);
+  put_word(descriptor, 8 + word, jit.entries[0].as_int(), word);
+  overlay_mem(req, result, descriptor_addr, descriptor.data(),
+              descriptor.size());
+}
+
+/**
+ * If the debugger is listening (has a breakpoint at
+ * __jit_debug_register_code) and |t|'s address space has extended jump
+ * patches we haven't described yet, add an entry for them and report a stop
+ * of |t| at __jit_debug_register_code, as if it called that function from
+ * its pc. Returns true if it did.
+ */
+bool GdbServer::maybe_report_jit_event(Task* t) {
+  remote_code_ptr register_code = t->vm()->jit_register_code();
+  if (register_code.is_null() ||
+      t->vm()->get_breakpoint_type_at_addr(register_code) != BKPT_USER ||
+      !add_jit_entry(t)) {
+    return false;
+  }
+  jit.action_flag = JIT_REGISTER_FN;
+  jit.stopped_task = t->tuid();
+  jit.return_pc = t->ip();
+  // An x86 call pushes the return address; aarch64's bl puts it in x30.
+  jit.fake_sp = t->arch() == aarch64 ? t->regs().sp()
+                                     : t->regs().sp() - word_size(t->arch());
+  memset(&stop_siginfo, 0, sizeof(stop_siginfo));
+  stop_siginfo.si_signo = SIGTRAP;
+  notify_stop_internal(timeline_->current_session(), extended_task_id(t),
+                       SIGTRAP, dbg->swbreak_supported() ? "swbreak:;" : "");
+  last_query_task = last_continue_task = extended_task_id(t);
+  return true;
+}
+
+/**
+ * The debugger resumes after a stop that maybe_report_jit_event reported.
+ * The task returns from __jit_debug_register_code to its real state. Returns
+ * true if that ends the resume (so we reported a stop).
+ */
+bool GdbServer::finish_jit_event(const GdbRequest& req) {
+  Task* t = current_session().find_task(jit.stopped_task);
+  jit.stopped_task = TaskUid();
+  jit.action_flag = JIT_NOACTION;
+  if (!t || req.cont().run_direction != RUN_FORWARD) {
+    return false;
+  }
+  int signal_to_deliver;
+  RunCommand command =
+      compute_run_command_from_actions(t, req, &signal_to_deliver);
+  const char* reason = nullptr;
+  if (command == RUN_SINGLESTEP) {
+    // The step executed the 'ret'.
+    reason = "";
+  } else if (t->vm()->get_breakpoint_type_at_addr(t->ip()) == BKPT_USER) {
+    // We return to a breakpoint.
+    reason = dbg->swbreak_supported() ? "swbreak:;" : "";
+  } else {
+    return false;
+  }
+  memset(&stop_siginfo, 0, sizeof(stop_siginfo));
+  stop_siginfo.si_signo = SIGTRAP;
+  notify_stop_internal(current_session(), extended_task_id(t), SIGTRAP,
+                       reason);
+  last_query_task = last_continue_task = extended_task_id(t);
+  return true;
 }
 
 void GdbServer::dispatch_debugger_request(Session& session,
@@ -631,12 +875,14 @@ void GdbServer::dispatch_debugger_request(Session& session,
     }
     case DREQ_GET_REG: {
       GdbServerRegisterValue reg =
-          get_reg(target->regs(), *target->extra_regs_fallible(), req.reg().name);
+          get_reg(regs_for_debugger(target), *target->extra_regs_fallible(),
+                  req.reg().name);
       dbg->reply_get_reg(reg);
       return;
     }
     case DREQ_GET_REGS: {
-      dispatch_regs_request(target->regs(), *target->extra_regs_fallible());
+      dispatch_regs_request(regs_for_debugger(target),
+                            *target->extra_regs_fallible());
       return;
     }
     case DREQ_SET_REG: {
@@ -1360,6 +1606,10 @@ void GdbServer::try_lazy_reverse_singlesteps(GdbRequest& req) {
 }
 
 bool GdbServer::detach_or_restart(const GdbRequest& req, ContinueOrStop* s) {
+  if (DREQ_RESTART == req.type || DREQ_DETACH == req.type) {
+    // The debugger forgets what we told it through the JIT interface.
+    reset_jit_state();
+  }
   if (DREQ_RESTART == req.type) {
     restart_session(req);
     *s = CONTINUE_DEBUGGING;
@@ -1463,6 +1713,10 @@ GdbServer::ContinueOrStop GdbServer::debug_one_step(
     DEBUG_ASSERT(req.is_resume_request());
   }
 
+  if (jit.stopped_task.tid() && finish_jit_event(req)) {
+    return CONTINUE_DEBUGGING;
+  }
+
   if (interrupt_pending) {
     Task* t = require_timeline_current_task();
     if (t->thread_group()->tguid() != debuggee_tguid &&
@@ -1506,6 +1760,7 @@ GdbServer::ContinueOrStop GdbServer::debug_one_step(
   }
 
   if (req.cont().run_direction == RUN_FORWARD) {
+    RunCommand command = RUN_CONTINUE;
     if (is_in_exec(timeline_) &&
         require_timeline_current_task()->thread_group()->tguid() ==
             debuggee_tguid) {
@@ -1514,13 +1769,30 @@ GdbServer::ContinueOrStop GdbServer::debug_one_step(
       result = ReplayResult();
     } else {
       int signal_to_deliver;
-      RunCommand command = compute_run_command_from_actions(
+      command = compute_run_command_from_actions(
           require_timeline_current_task(), req, &signal_to_deliver);
+      // Patches created while the debugger was stepping, or before it
+      // attached.
+      if (command == RUN_CONTINUE && !interrupt_pending &&
+          maybe_report_jit_event(require_timeline_current_task())) {
+        return CONTINUE_DEBUGGING;
+      }
       // Ignore gdb's |signal_to_deliver|; we just have to follow the replay.
       result = timeline_->replay_step_forward(command);
     }
     if (result.status == REPLAY_EXITED) {
       return handle_exited_state(last_resume_request);
+    }
+    // While continuing, tell the debugger about new extended jump patches at
+    // the first point where we'd otherwise keep going. (Not while it steps:
+    // a stepi would stop in __jit_debug_register_code.)
+    const BreakStatus& b = result.break_status;
+    Task* current = timeline_->current_session().current_task();
+    if (command == RUN_CONTINUE && !interrupt_pending && current &&
+        !b.breakpoint_hit && !b.singlestep_complete &&
+        b.watchpoints_hit.empty() && !b.signal && !b.task_exit &&
+        !is_in_exec(timeline_) && maybe_report_jit_event(current)) {
+      return CONTINUE_DEBUGGING;
     }
   } else {
     vector<AllowedTasks> allowed_tasks;

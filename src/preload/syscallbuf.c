@@ -192,6 +192,33 @@ static int process_inited;
 
 RR_HIDDEN struct preload_globals globals;
 
+/**
+ * The GDB JIT interface ("JIT Interface" in the gdb manual), through which
+ * rr's debugger server describes the extended jump patches to debuggers (see
+ * rr_jit_debug_info). Nothing here touches them: rr serves the descriptor's
+ * contents, the code entries and their ELF images to debuggers, and reports
+ * stops at __jit_debug_register_code. The descriptor says "no entries" for
+ * debuggers that read it without rr.
+ *
+ * They're hidden so that the dynamic linker never binds a JIT library's own
+ * references to __jit_debug_descriptor to ours (we're preloaded). The build
+ * makes them global in .symtab (objcopy --globalize-symbol), because gdb only
+ * accepts a global descriptor symbol.
+ */
+struct jit_descriptor {
+  uint32_t version;
+  uint32_t action_flag;
+  void* relevant_entry;
+  void* first_entry;
+};
+RR_HIDDEN struct jit_descriptor __jit_debug_descriptor = { 1, 0, NULL, NULL };
+RR_HIDDEN __attribute__((noinline, used)) void __jit_debug_register_code(void) {
+  __asm__ __volatile__("" ::: "memory");
+}
+static struct rr_jit_debug_info jit_debug_info = {
+  &__jit_debug_descriptor, (void*)__jit_debug_register_code
+};
+
 static struct preload_thread_locals* const thread_locals =
     (struct preload_thread_locals*)PRELOAD_THREAD_LOCALS_ADDR;
 
@@ -1135,6 +1162,7 @@ static void __attribute__((constructor)) init_process(void) {
   params.syscall_patch_hook_count =
       sizeof(syscall_patch_hooks) / sizeof(syscall_patch_hooks[0]);
   params.syscall_patch_hooks = syscall_patch_hooks;
+  params.jit_debug_info = &jit_debug_info;
   params.globals = &globals;
 
   globals.fdt_uniform = 1;

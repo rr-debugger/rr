@@ -28,6 +28,16 @@ const BIN: &str = env!("CARGO_BIN_EXE_rr-dialogue");
 const SPIN_ITERS: &str = "5000000000";
 /// rr replay option letting concurrent replays run on different CPUs.
 const BIND_ANY: &str = "--bind-to-cpu=any";
+/// gdb's report of a stop with no signal. gdb starts it with "Program" while
+/// it has seen only one thread, otherwise with the thread ("Thread 1"). It
+/// can have seen a worker thread: to describe new extended jump patches
+/// through the JIT interface, rr's gdb server stops a continue at
+/// __jit_debug_register_code in the thread that is running, which gdb then
+/// resumes by itself.
+const STOPPED: &str = " stopped.\n";
+/// gdb's report of the SIGKILL at the end of the replay, after "Program" or
+/// the thread, as for `STOPPED`.
+const SIGKILLED: &str = " received signal SIGKILL";
 
 // --------------------------------------------------------------------------
 // Fixture
@@ -328,7 +338,7 @@ fn replay_output_goes_to_file() {
     let s = Sessions::new("replay_output");
     s.run(&["start", BIND_ANY, trace()]).expect(0, &[]);
     let o = s.run(&["cmd", "continue"]);
-    o.expect(0, &["Program received signal SIGKILL"]); // the end of the replay
+    o.expect(0, &[SIGKILLED]); // the end of the replay
     assert!(
         !o.out.contains("done counter="),
         "program output leaked into gdb's: {o:#?}"
@@ -352,7 +362,7 @@ fn sigterm_interrupts() {
         &[
             "Continuing.",
             "[rr-dialogue: interrupting]",
-            "Program stopped.",
+            STOPPED,
             "rr event ",
             "not run: print 1",
         ],
@@ -370,7 +380,7 @@ fn sigint_interrupts() {
     let child = s.spawn(&["cmd", "continue"]);
     s.wait_running();
     signal(&child, Signal::INT);
-    finish(child).expect(130, &["[rr-dialogue: interrupting]", "Program stopped."]);
+    finish(child).expect(130, &["[rr-dialogue: interrupting]", STOPPED]);
 }
 
 #[test]
@@ -395,7 +405,7 @@ fn piped_output_survives_interrupt() {
         0,
         &[
             "[rr-dialogue: interrupting]",
-            "Program stopped.",
+            STOPPED,
             "pipestatus=124 0",
         ],
     );
@@ -416,7 +426,7 @@ fn killed_client_still_interrupts() {
     let transcript = fs::read_to_string(s.dir.join("default/transcript.txt")).unwrap();
     assert_in_order(
         &transcript,
-        &["[rr-dialogue: interrupting]", "Program stopped."],
+        &["[rr-dialogue: interrupting]", STOPPED],
         &transcript,
     );
 }
@@ -550,7 +560,7 @@ fn stop_interrupts_running_command() {
     s.run(&["stop"]).expect(0, &["session stopped"]);
     finish(child).expect(
         130,
-        &["interrupted by `rr-dialogue stop`", "Program stopped."],
+        &["interrupted by `rr-dialogue stop`", STOPPED],
     );
     s.assert_gone(&pids);
     s.run(&["cmd", "bt"]).expect(3, &["no session running"]);

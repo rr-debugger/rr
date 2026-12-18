@@ -913,9 +913,32 @@ template <typename Arch> void AddressSpace::at_preload_init_arch(Task* t) {
 
   syscallbuf_enabled_ = true;
 
+  // Older librrpreloads leave jit_debug_info uninitialized, but their
+  // recordings have no patch_stubs(), so it's never used there.
+  bool ok = true;
+  auto jit_info = t->read_mem(params.jit_debug_info.rptr(), &ok);
+  if (ok) {
+    jit_descriptor_ = jit_info.descriptor.rptr();
+    jit_register_code_ = jit_info.register_code.rptr().as_int();
+  }
+
   if (t->session().is_recording()) {
     monkeypatch_state->patch_at_preload_init(static_cast<RecordTask*>(t));
   }
+}
+
+const PatchStub* AddressSpace::patch_stub_containing(remote_ptr<void> addr) {
+  auto it = patch_stubs_.upper_bound(addr.cast<uint8_t>());
+  if (it == patch_stubs_.begin()) {
+    return nullptr;
+  }
+  --it;
+  const PatchStub& stub = it->second;
+  if (addr >= stub.start + stub.size || !has_mapping(addr) ||
+      !(mapping_flags_of(addr) & Mapping::IS_PATCH_STUBS)) {
+    return nullptr;
+  }
+  return &stub;
 }
 
 void AddressSpace::at_preload_init(Task* t) {
@@ -2025,6 +2048,9 @@ AddressSpace::AddressSpace(Session* session, const AddressSpace& o,
       monkeypatch_state(o.monkeypatch_state
                             ? new Monkeypatcher(*o.monkeypatch_state)
                             : nullptr),
+      patch_stubs_(o.patch_stubs_),
+      jit_descriptor_(o.jit_descriptor_),
+      jit_register_code_(o.jit_register_code_),
       traced_syscall_ip_(o.traced_syscall_ip_),
       privileged_traced_syscall_ip_(o.privileged_traced_syscall_ip_),
       syscallbuf_enabled_(o.syscallbuf_enabled_),

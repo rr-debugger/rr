@@ -339,6 +339,61 @@ struct MemRange {
   end @1 :RemotePtr;
 }
 
+# An extended jump patch (a stub, the code a patched syscall or trapping
+# instruction jumps to) created by a patch event, and how a debugger can unwind
+# out of it: the caller is the patched code at returnAddr, with the stack
+# pointer that cfaRules give, the registers that regRules give, and the stub's
+# other registers.
+struct PatchStub {
+  start @0 :RemotePtr;
+  size @1 :UInt32;
+  # The start and the end of the patched code region.
+  patchAddr @2 :RemotePtr;
+  returnAddr @3 :RemotePtr;
+  # Sorted by offset; each rule applies up to the next one's offset.
+  cfaRules @4 :List(PatchStubCfaRule);
+  # The registers the stub changes (the caller has the stub's values of the
+  # others). Sorted by offset; each rule applies up to the next one's offset
+  # for the same register. Empty for stubs that change no register besides
+  # the stack pointer (x86).
+  regRules @5 :List(PatchStubRegRule);
+}
+
+struct PatchStubCfaRule {
+  # Offset into the stub where this rule starts to apply.
+  offset @0 :UInt32;
+  kind @1 :Kind;
+  enum Kind {
+    # CFA = sp + value
+    spPlus @0;
+    # CFA = *(sp + value)
+    derefSpPlus @1;
+    # CFA = *value
+    derefAddr @2;
+  }
+  value @2 :Int64;
+}
+
+struct PatchStubRegRule {
+  # Offset into the stub where this rule starts to apply.
+  offset @0 :UInt32;
+  # DWARF register numbers of the frame's architecture.
+  reg @1 :UInt16;
+  kind @2 :Kind;
+  enum Kind {
+    # The register has the stub's value (it hasn't changed it, or restored it)
+    sameValue @0;
+    # reg = base + value
+    regPlus @1;
+    # reg = *(base + value)
+    derefRegPlus @2;
+    # reg = *value
+    derefAddr @3;
+  }
+  base @3 :UInt16;
+  value @4 :Int64;
+}
+
 # The 'events' file is a sequence of these.
 struct Frame {
   tid @0 :Tid;
@@ -360,6 +415,9 @@ struct Frame {
   # function, otherwise zero.
   # For legacy reasons this lives here but it only applies to sched events.
   inSyscallbufSyscallHook @30 :UInt64;
+  # For patch events: the extended jump patch the patch created, if any.
+  # Recordings made before this field existed don't have it.
+  patchStub @33 :PatchStub;
   event :union {
     instructionTrap @7 :Void;
     patchSyscall @8 :Void;

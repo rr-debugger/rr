@@ -295,7 +295,7 @@ def generate(f):
     # Raw bytes.
     for name, template in templates.items():
         bytes = template.bytes()
-        f.write('static const uint8_t %s[] = { %s };\n'
+        f.write('static constexpr uint8_t %s[] = { %s };\n'
                 % (byte_array_name(name), ', '.join(['0x%x' % b for b in bytes])))
     f.write('\n')
 
