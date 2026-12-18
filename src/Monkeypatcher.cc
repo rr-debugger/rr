@@ -771,6 +771,25 @@ bool match_extended_jump_patch<X86SyscallStubExtendedJump>(
   return true;
 }
 
+template <>
+bool match_extended_jump_patch<X86TrapInstructionStubExtendedJump>(
+      Task* t, uint8_t patch[], uint64_t* return_addr, vector<uint8_t>* instruction) {
+  uint32_t return_addr_32, fake_syscall_no, jmp_target_relative;
+  if (!X86TrapInstructionStubExtendedJump::match(patch, &return_addr_32,
+                                                 &fake_syscall_no,
+                                                 &jmp_target_relative)) {
+    return false;
+  }
+  *return_addr = return_addr_32;
+  if ((int)fake_syscall_no == t->session().syscall_number_for_rrcall_rdtsc()) {
+    instruction->resize(sizeof(rdtsc_insn));
+    memcpy(instruction->data(), rdtsc_insn, instruction->size());
+  } else {
+    ASSERT(t, false) << "Unknown fake-syscall number " << fake_syscall_no;
+  }
+  return true;
+}
+
 template <typename ReplacementPatch>
 static void substitute_replacement_patch(uint8_t *buffer, uint64_t patch_addr,
                                      uint64_t jmp_target);
@@ -837,6 +856,21 @@ static void unpatch_extended_jumps(Monkeypatcher& patcher,
     }
     memcpy(ptr, hook.patch_region_bytes, hook.patch_region_length);
     ptr += hook.patch_region_length;
+    if (hook.flags & PATCH_NO_MATCH_TRAILING_4_BYTES) {
+      // The trailing 4 bytes are a displacement relative to the end of the
+      // instruction, which the hook doesn't match. The patch left them in
+      // place at the end of the patched code region.
+      ASSERT(t, !(hook.flags & PATCH_SYSCALL_INSTRUCTION_IS_LAST));
+      int32_t displacement;
+      t->read_bytes_helper(remote_ptr<int32_t>(return_addr - 4),
+                           sizeof(displacement), &displacement);
+      int64_t new_displacement = (int64_t)displacement +
+          (int64_t)(return_addr - (patch.first.as_int() + (ptr - bytes)));
+      ASSERT(t, (int32_t)new_displacement == new_displacement)
+          << "Can't relocate the instruction to the extended jump patch";
+      displacement = (int32_t)new_displacement;
+      memcpy(ptr - 4, &displacement, 4);
+    }
     if (hook.flags & PATCH_SYSCALL_INSTRUCTION_IS_LAST) {
       memcpy(ptr, syscall.data(), syscall.size());
       ptr += syscall.size();
@@ -852,11 +886,8 @@ static void unpatch_syscalls_arch(Monkeypatcher &patcher, Task *t);
 
 template <>
 void unpatch_syscalls_arch<X86Arch>(Monkeypatcher &patcher, Task *t) {
-  // There is no 32-bit equivalent to X64TrapInstructionStubExtendedJump.
-  // We just pass the X64TrapInstructionStubExtendedJump; its length
-  // will never match any jump stub for 32-bit.
   return unpatch_extended_jumps<X86SyscallStubExtendedJump,
-                                X64TrapInstructionStubExtendedJump,
+                                X86TrapInstructionStubExtendedJump,
                                 X86SyscallStubRestore>(patcher, t);
 }
 

@@ -1448,6 +1448,7 @@ set(BASIC_TESTS
   quotactl
   x86/rdtsc
   x86/rdtsc_flags
+  x86/detach_rdtsc_patch
   read_nothing
   readdir
   read_large
