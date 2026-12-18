@@ -34,6 +34,7 @@ struct DebuggerParams {
  */
 void launch_debugger(ScopedFd& params_pipe_fd, const std::string& debugger_file_path,
                      DebuggerType debugger_type, const std::vector<std::string>& options,
+                     const std::vector<std::string>& options_attached,
                      bool serve_files);
 
 /**

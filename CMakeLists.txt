@@ -1951,6 +1951,7 @@ set(TESTS_WITHOUT_PROGRAM
   first_instruction
   fork_exec_info_thr
   gdb_bare_qsupported
+  gdb_options
   get_thread_list
   hardlink_mmapped_files
   hbreak

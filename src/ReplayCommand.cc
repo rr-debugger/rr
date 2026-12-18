@@ -43,6 +43,8 @@ ReplayCommand ReplayCommand::singleton(
     "                             or the end of the specified process.\n"
     "  -o, --debugger-option=<OPTION>\n"
     "                             pass <OPTION> to debugger\n"
+    "  -O, --debugger-options-attached=<OPTION>\n"
+    "                             pass <OPTION> to debugger after attaching\n"
     "  -p, --onprocess=<PID>|<COMMAND>\n"
     "                             start a debug server when <PID> or "
     "<COMMAND>\n"
@@ -78,6 +80,7 @@ ReplayCommand ReplayCommand::singleton(
     "  --intel-pt-start-checking-event   verify control flow using Intel PT\n"
     "                             (used for debugging rr)\n"
     "  -x, --gdb-x=<FILE>         execute gdb commands from <FILE>\n"
+    "  -X, --gdb-x-attached=<FILE>  execute gdb commands from <FILE> after attaching\n"
     "  --retry-transient-errors   If we detect a transient error that might resolve\n"
     "                             by retrying, retry it\n"
     "  --remix                    use remix NullTool\n"
@@ -123,6 +126,8 @@ struct ReplayFlags {
 
   // Pass these options to gdb
   vector<string> gdb_options;
+  // Pass these options to gdb after the command that attaches to the rr target.
+  vector<string> gdb_options_attached;
 
   // Specify a custom gdb binary with -d
   string gdb_binary_file_path;
@@ -185,6 +190,7 @@ static bool parse_replay_arg(vector<string>& args, ReplayFlags& flags) {
     { 'g', "goto", HAS_PARAMETER },
     { 'i', "interpreter", HAS_PARAMETER },
     { 'o', "debugger-option", HAS_PARAMETER },
+    { 'O', "debugger-option-attached", HAS_PARAMETER },
     { 'p', "onprocess", HAS_PARAMETER },
     { 'q', "no-redirect-output", NO_PARAMETER },
     { 'h', "dbghost", HAS_PARAMETER },
@@ -192,6 +198,7 @@ static bool parse_replay_arg(vector<string>& args, ReplayFlags& flags) {
     { 't', "trace", HAS_PARAMETER },
     { 'u', "cpu-unbound", NO_PARAMETER },
     { 'x', "gdb-x", HAS_PARAMETER },
+    { 'X', "gdb-x-attached", HAS_PARAMETER },
     { 0, "share-private-mappings", NO_PARAMETER },
     { 1, "fullname", NO_PARAMETER },
     { 2, "stats", HAS_PARAMETER },
@@ -241,6 +248,9 @@ static bool parse_replay_arg(vector<string>& args, ReplayFlags& flags) {
     case 'o':
       flags.gdb_options.push_back(opt.value);
       break;
+    case 'O':
+      flags.gdb_options_attached.push_back(opt.value);
+      break;
     case 'p':
       if (opt.int_value > 0) {
         if (!opt.verify_valid_int(1, INT32_MAX)) {
@@ -278,6 +288,10 @@ static bool parse_replay_arg(vector<string>& args, ReplayFlags& flags) {
     case 'x':
       flags.gdb_options.push_back("-x");
       flags.gdb_options.push_back(opt.value);
+      break;
+    case 'X':
+      flags.gdb_options_attached.push_back("-x");
+      flags.gdb_options_attached.push_back(opt.value);
       break;
     case 0:
       flags.share_private_mappings = true;
@@ -646,7 +660,8 @@ static int replay(const string& trace_dir, const ReplayFlags& flags) {
   {
     ScopedFd params_pipe_read_fd(debugger_params_pipe[0]);
     launch_debugger(params_pipe_read_fd, flags.gdb_binary_file_path,
-                    debugger_type, flags.gdb_options, flags.serve_files);
+                    debugger_type, flags.gdb_options, flags.gdb_options_attached,
+                    flags.serve_files);
   }
 
   // Child must have died before we were able to get debugger parameters

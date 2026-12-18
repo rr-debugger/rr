@@ -261,6 +261,7 @@ void launch_debugger(ScopedFd& params_pipe_fd,
                      const string& debugger_file_path,
                      DebuggerType debugger_type,
                      const vector<string>& options,
+                     const vector<string>& options_attached,
                      bool serve_files) {
   DebuggerParams params;
   ssize_t nread;
@@ -307,14 +308,13 @@ void launch_debugger(ScopedFd& params_pipe_fd,
       if (!did_set_remote) {
         push_gdb_target_remote_cmd(cmd, socket_domain, host, port);
       }
+      cmd.insert(cmd.end(), options_attached.begin(), options_attached.end());
 
       env.push_back("GDB_UNDER_RR=1");
       break;
     }
     case DebuggerType::LLDB: {
       cmd.push_back("--source-quietly");
-      cmd.insert(cmd.end(), options.begin(), options.end());
-      push_lldb_target_remote_cmd(cmd, socket_domain, host, port);
       // LLDB 'command script import' requires the file to end in '.py'.
       string new_name = file.name + ".py";
       if (::syscall(SYS_renameat2, AT_FDCWD, file.name.c_str(), AT_FDCWD, new_name.c_str(),
@@ -326,6 +326,10 @@ void launch_debugger(ScopedFd& params_pipe_fd,
       write_all(file.fd, script.data(), script.size());
       cmd.push_back("-o");
       cmd.push_back("command script import " + new_name);
+      cmd.insert(cmd.end(), options.begin(), options.end());
+      push_lldb_target_remote_cmd(cmd, socket_domain, host, port);
+      cmd.insert(cmd.end(), options_attached.begin(), options_attached.end());
+
       env.push_back("LLDB_UNDER_RR=1");
       break;
     }

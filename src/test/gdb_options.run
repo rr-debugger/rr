@@ -1,0 +1,7 @@
+source `dirname $0`/util.sh
+record simple$bitness
+cat > script.gdb <<EOF
+break main
+continue
+EOF
+debug_gdb_only gdb_options "-X script.gdb"
