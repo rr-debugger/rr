@@ -1942,6 +1942,7 @@ set(TESTS_WITHOUT_PROGRAM
   copy_all
   x86/cpuid
   dead_thread_target
+  debugger_pid_collision
   desched_ticks
   deliver_async_signal_during_syscalls
   env_newline
