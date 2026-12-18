@@ -1098,6 +1098,7 @@ set(BASIC_TESTS
   alsa_ioctl
   x86/arch_prctl_x86
   x86/arch_prctl_xstate
+  x86/avx512_scatter_gather_async_signal
   async_segv_ignored
   async_signal_jit
   at_threadexit

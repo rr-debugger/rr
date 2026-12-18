@@ -963,18 +963,27 @@ void ExtraRegisters::compare_internal(const ExtraRegisters& reg2,
   bool avx_present = false;
   bool avx512_present = false;
   bool avx512_hiregs_present = false;
+  bool avx512_opmask_present = false;
   if (format() == XSAVE) {
     uint64_t feature_bits = xsave_native_layout().supported_feature_bits;
     avx_present = !!(feature_bits & (1 << AVX_FEATURE_BIT));
     avx512_present = !!(feature_bits & (1 << AVX_ZMM_HI256_FEATURE_BIT));
     avx512_hiregs_present = !!(feature_bits & (1 << AVX_ZMM_HI16_FEATURE_BIT));
+    avx512_opmask_present = !!(feature_bits & (1 << AVX_OPMASK_FEATURE_BIT));
   }
 
+  // The opmask registers need to be compared too. An AVX-512 scatter
+  // interrupted by a signal records its progress only in the opmask register
+  // (and memory), so without them we can stop replay before the scatter has
+  // done the stores it did during recording.
   switch (arch()) {
     case x86:
       compare_regs(*this, reg2, DREG_ST0, NOT_PRESENT, NOT_PRESENT, 8, "st", result);
       compare_regs(*this, reg2, DREG_XMM0, avx_present ? DREG_YMM0H : NOT_PRESENT,
           avx512_present ? DREG_ZMM0H : NOT_PRESENT, 8, "zmm", result);
+      if (avx512_opmask_present) {
+        compare_regs(*this, reg2, DREG_K0, NOT_PRESENT, NOT_PRESENT, 8, "k", result);
+      }
       break;
     case x86_64:
       compare_regs(*this, reg2, DREG_64_ST0, NOT_PRESENT, NOT_PRESENT, 8, "st", result);
@@ -983,6 +992,9 @@ void ExtraRegisters::compare_internal(const ExtraRegisters& reg2,
       if (avx512_hiregs_present) {
         compare_regs(*this, reg2, DREG_64_XMM16, DREG_64_YMM16H,
             avx512_present ? DREG_64_ZMM16H : NOT_PRESENT, 16, "zmm", result, 16);
+      }
+      if (avx512_opmask_present) {
+        compare_regs(*this, reg2, DREG_64_K0, NOT_PRESENT, NOT_PRESENT, 8, "k", result);
       }
       break;
     case aarch64:
