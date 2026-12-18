@@ -805,9 +805,11 @@ void Task::on_syscall_exit_arch(int syscallno, const Registers& regs) {
 
     case Arch::sendfile:
     case Arch::sendfile64:
-    case Arch::splice: {
-      int fd = syscallno == Arch::splice ? regs.arg3_signed()
-                                         : regs.orig_arg1_signed();
+    case Arch::splice:
+    case Arch::copy_file_range: {
+      int fd = syscallno == Arch::splice || syscallno == Arch::copy_file_range
+                   ? regs.arg3_signed()
+                   : regs.orig_arg1_signed();
       ssize_t amount = regs.syscall_result_signed();
       // Notify only an MmappedFileMonitor, which needs just the file range
       // written; the data was never in this task's memory.

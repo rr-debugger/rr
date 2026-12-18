@@ -1141,6 +1141,7 @@ set(BASIC_TESTS
   close_range
   constructor
   copy_file_range
+  copy_file_range_mmap
   x86/cpuid_same_state
   creat_address_not_truncated
   x86/cross_arch
