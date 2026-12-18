@@ -1990,6 +1990,41 @@ string get_cpu_lock_file() {
   return lock_file ? lock_file : trace_save_dir() + "/cpu_lock";
 }
 
+// Create `dir` and its missing parents. Unlike ensure_dir, failing is not
+// fatal: returns false.
+static bool try_ensure_dir(const string& dir, mode_t mode) {
+  if (!mkdir(dir.c_str(), mode) || errno == EEXIST) {
+    return true;
+  }
+  if (errno != ENOENT) {
+    return false;
+  }
+  size_t last_slash = dir.find_last_of('/');
+  if (last_slash == string::npos || last_slash == 0 ||
+      !try_ensure_dir(dir.substr(0, last_slash), mode)) {
+    return false;
+  }
+  return !mkdir(dir.c_str(), mode) || errno == EEXIST;
+}
+
+// Open the CPU lock file, creating it if needed. Its directory, by default
+// the trace directory, may not exist yet, e.g. when every trace so far was
+// recorded with `rr record -o`, so create that too. Without the file,
+// concurrent rr processes choose CPUs independently and can share one.
+static ScopedFd open_cpu_lock_file() {
+  string cpu_lock_file = get_cpu_lock_file();
+  ScopedFd fd(cpu_lock_file.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+  if (fd.is_open() || errno != ENOENT) {
+    return fd;
+  }
+  size_t last_slash = cpu_lock_file.find_last_of('/');
+  if (last_slash == string::npos || last_slash == 0 ||
+      !try_ensure_dir(cpu_lock_file.substr(0, last_slash), S_IRWXU)) {
+    return fd;
+  }
+  return ScopedFd(cpu_lock_file.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+}
+
 // Restrict `cpus` to supported CPUs, if there are any.
 static void filter_for_supported_cpus(vector<int>& cpus) {
   vector<int> result;
@@ -2043,8 +2078,7 @@ int choose_cpu(BindCPU bind_cpu, ScopedFd &cpu_lock_fd_out) {
   // each running rr process will lock the n-th byte if it is running on that
   // particular CPU. That way subsequent rr processes can avoid in-use cores
   // if possible.
-  string cpu_lock_file = get_cpu_lock_file();
-  cpu_lock_fd_out = ScopedFd(cpu_lock_file.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+  cpu_lock_fd_out = open_cpu_lock_file();
 
   // Make sure the locks file is big enough
   if (cpu_lock_fd_out.is_open()) {

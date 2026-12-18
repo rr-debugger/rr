@@ -1,0 +1,22 @@
+source `dirname $0`/util.sh
+
+# rr creates the CPU lock file's directory when it doesn't exist (as the
+# default one, the trace directory, doesn't before the first recording that
+# isn't made with `rr record -o`), so that concurrent rr processes still avoid
+# each other's CPUs.
+lock_dir="$workdir/cpu-lock-dir/sub-dir"
+export _RR_CPU_LOCK_FILE="$lock_dir/cpu_lock"
+
+record simple$bitness
+if [[ ! -f "$_RR_CPU_LOCK_FILE" ]]; then
+  failed "record didn't create $_RR_CPU_LOCK_FILE"
+  exit
+fi
+
+rm -rf "$workdir/cpu-lock-dir"
+replay
+if [[ ! -f "$_RR_CPU_LOCK_FILE" ]]; then
+  failed "replay didn't create $_RR_CPU_LOCK_FILE"
+  exit
+fi
+check EXIT-SUCCESS
