@@ -1940,6 +1940,7 @@ set(TESTS_WITHOUT_PROGRAM
   cont_signal
   continue_exec_from_other_thread
   copy_all
+  cpu_lock_dir
   x86/cpuid
   dead_thread_target
   desched_ticks
