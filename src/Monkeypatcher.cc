@@ -191,7 +191,7 @@ void substitute_extended_jump<X86TrapInstructionStubExtendedJump>(
     uint64_t target_addr, uint32_t fake_syscall_number) {
   int64_t offset =
       target_addr -
-      (patch_addr + X86SyscallStubExtendedJump::trampoline_relative_addr_end);
+      (patch_addr + X86TrapInstructionStubExtendedJump::trampoline_relative_addr_end);
   // An offset that appears to be > 2GB is OK here, since EIP will just
   // wrap around.
   X86TrapInstructionStubExtendedJump::substitute(buffer, (uint32_t)return_addr,
