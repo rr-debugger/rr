@@ -312,6 +312,34 @@ static SignalResolvedDisposition from_trace_disposition(
   }
 }
 
+static trace::PatchStubCfaRule::Kind to_trace_cfa_kind(
+    PatchStubCfaRule::Kind kind) {
+  switch (kind) {
+    case PatchStubCfaRule::SP_PLUS:
+      return trace::PatchStubCfaRule::Kind::SP_PLUS;
+    case PatchStubCfaRule::DEREF_SP_PLUS:
+      return trace::PatchStubCfaRule::Kind::DEREF_SP_PLUS;
+    case PatchStubCfaRule::DEREF_ADDR:
+      return trace::PatchStubCfaRule::Kind::DEREF_ADDR;
+  }
+  FATAL() << "Unknown CFA rule kind";
+  return trace::PatchStubCfaRule::Kind::SP_PLUS;
+}
+
+static PatchStubCfaRule::Kind from_trace_cfa_kind(
+    trace::PatchStubCfaRule::Kind kind) {
+  switch (kind) {
+    case trace::PatchStubCfaRule::Kind::SP_PLUS:
+      return PatchStubCfaRule::SP_PLUS;
+    case trace::PatchStubCfaRule::Kind::DEREF_SP_PLUS:
+      return PatchStubCfaRule::DEREF_SP_PLUS;
+    case trace::PatchStubCfaRule::Kind::DEREF_ADDR:
+      return PatchStubCfaRule::DEREF_ADDR;
+  }
+  FATAL() << "Unknown CFA rule kind in trace";
+  return PatchStubCfaRule::SP_PLUS;
+}
+
 static trace::SyscallState to_trace_syscall_state(SyscallState state) {
   switch (state) {
     case ENTERING_SYSCALL_PTRACE:
@@ -465,6 +493,20 @@ void TraceWriter::write_frame(RecordTask* t, const Event& ev,
         event.setPatchAfterSyscall(Void());
       } else {
         event.setPatchSyscall(Void());
+      }
+      for (const PatchStub& stub : ev.PatchSyscall().stubs) {
+        auto s = frame.initPatchStub();
+        s.setStart(stub.start.as_int());
+        s.setSize(stub.size);
+        s.setPatchAddr(stub.patch_addr.as_int());
+        s.setReturnAddr(stub.return_addr.as_int());
+        auto rules = s.initCfaRules(stub.cfa_rules.size());
+        for (size_t i = 0; i < stub.cfa_rules.size(); ++i) {
+          const PatchStubCfaRule& r = stub.cfa_rules[i];
+          rules[i].setOffset(r.offset);
+          rules[i].setKind(to_trace_cfa_kind(r.kind));
+          rules[i].setValue(r.value);
+        }
       }
       break;
     case EV_SYSCALLBUF_ABORT_COMMIT:
@@ -760,6 +802,20 @@ TraceFrame TraceReader::read_frame(FrameTime skip_before) {
     default:
       FATAL() << "Event type not supported";
       break;
+  }
+
+  if (ret.ev.type() == EV_PATCH_SYSCALL && frame.hasPatchStub()) {
+    auto s = frame.getPatchStub();
+    PatchStub stub;
+    stub.start = s.getStart();
+    stub.size = s.getSize();
+    stub.patch_addr = s.getPatchAddr();
+    stub.return_addr = s.getReturnAddr();
+    for (auto r : s.getCfaRules()) {
+      stub.cfa_rules.push_back(
+          { r.getOffset(), from_trace_cfa_kind(r.getKind()), r.getValue() });
+    }
+    ret.ev.PatchSyscall().stubs.push_back(std::move(stub));
   }
 
   return ret;

@@ -540,6 +540,11 @@ foreach(file ${PRELOAD_FILES})
 endforeach(file)
 set_target_properties(rrpreload PROPERTIES LINK_FLAGS "${PRELOAD_LINK_FLAGS} ${LINKER_FLAGS}")
 set_target_properties(rrpreload PROPERTIES INSTALL_RPATH "\$ORIGIN")
+# See __jit_debug_descriptor in syscallbuf.c.
+set(PRELOAD_GLOBALIZE_JIT_SYMBOLS "${CMAKE_OBJCOPY}" --globalize-symbol=__jit_debug_descriptor
+    --globalize-symbol=__jit_debug_register_code)
+add_custom_command(TARGET rrpreload POST_BUILD
+                   COMMAND ${PRELOAD_GLOBALIZE_JIT_SYMBOLS} $<TARGET_FILE:rrpreload>)
 
 if(RTLD_AUDIT)
   set(AUDIT_FILES
@@ -642,6 +647,7 @@ set(RR_SOURCES
   src/GdbInitCommand.cc
   src/GdbServer.cc
   src/HasTaskSet.cc
+  src/JitPatchStubs.cc
   src/HelpCommand.cc
   src/ExportImportCheckpoints.cc
   src/kernel_abi.cc
@@ -955,6 +961,8 @@ if(rr_32BIT AND rr_64BIT)
 
   set_target_properties(rrpreload_32 PROPERTIES LINK_FLAGS "-m32 ${PRELOAD_LINK_FLAGS} ${LINKER_FLAGS}")
   set_target_properties(rrpreload_32 PROPERTIES INSTALL_RPATH "\$ORIGIN")
+  add_custom_command(TARGET rrpreload_32 POST_BUILD
+                     COMMAND ${PRELOAD_GLOBALIZE_JIT_SYMBOLS} $<TARGET_FILE:rrpreload_32>)
   target_link_libraries(rrpreload_32
     ${CMAKE_DL_LIBS}
   )
@@ -1750,6 +1758,8 @@ set(TESTS_WITH_PROGRAM
   exit_group
   exit_race
   exit_status
+  extended_jump_patch_bt
+  extended_jump_patch_stepi
   x86/explicit_checkpoints
   fd_limit
   fork_stress

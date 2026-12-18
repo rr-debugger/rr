@@ -323,6 +323,46 @@ private:
   std::unordered_map<int, SavedRegisters> saved_register_states;
 
   std::vector<GdbServerRegister> register_description;
+
+  /**
+   * The GDB JIT interface through which we describe the debuggee's extended
+   * jump patches to the debugger (see rr_jit_debug_info). We serve the
+   * contents of librrpreload's __jit_debug_descriptor, and keep the code
+   * entries and their ELF images in debugger memory. When the debuggee has
+   * patches the entries don't describe, we add an entry and report a stop
+   * at __jit_debug_register_code, as if the task had called it.
+   */
+  struct JitState {
+    // The address space the entries describe.
+    AddressSpaceUid vm;
+    // Start addresses of the patches the entries describe.
+    std::set<remote_ptr<uint8_t>> described;
+    // ... and of those we decided not to describe (not mapped any more, or
+    // the recording has no unwind rules for them).
+    std::set<remote_ptr<uint8_t>> considered;
+    // The jit_code_entry addresses, in list order. Each entry's image
+    // follows it.
+    std::vector<remote_ptr<void>> entries;
+    uint32_t action_flag = 0;
+    remote_ptr<void> relevant_entry;
+    // While we report the task stopped at __jit_debug_register_code: the task
+    // and its real pc, which the debugger sees as the return address.
+    TaskUid stopped_task;
+    remote_code_ptr return_pc;
+    remote_ptr<void> fake_sp;
+  };
+  JitState jit;
+
+  std::vector<GdbServerConnection::ThreadInfo> thread_info(
+      const Session& session);
+  void reset_jit_state();
+  bool jit_describes(Task* t, remote_code_ptr ip);
+  bool add_jit_entry(Task* t);
+  bool maybe_report_jit_event(Task* t);
+  bool finish_jit_event(const GdbRequest& req);
+  Registers regs_for_debugger(Task* t);
+  void intercept_jit_mem_request(Task* target, const GdbRequest& req,
+                                 std::vector<uint8_t>* result);
 };
 
 } // namespace rr

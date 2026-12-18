@@ -494,6 +494,19 @@ enum syscallbuf_fd_classes {
  * When evolving this struct, add new fields at the end and don't
  * depend on them during replay.
  */
+/**
+ * Where librrpreload's GDB JIT interface symbols (__jit_debug_descriptor and
+ * __jit_debug_register_code) are. The tracee never uses them. rr's debugger
+ * server describes the extended jump patches to debuggers through them: it
+ * serves the descriptor's contents, and reports stops at the register function
+ * when there are new patches.
+ */
+TEMPLATE_ARCH
+struct rr_jit_debug_info {
+  PTR(void) descriptor;
+  PTR(void) register_code;
+};
+
 TEMPLATE_ARCH
 struct rrcall_init_preload_params {
   /* All "In" params. */
@@ -503,7 +516,9 @@ struct rrcall_init_preload_params {
   int syscallbuf_enabled;
   int syscall_patch_hook_count;
   PTR(struct syscall_patch_hook) syscall_patch_hooks;
-  PTR(void) unused;
+  /* Unused (and uninitialized) before rr recorded extended jump patches in
+   * the trace, so only trust it in recordings that have them. */
+  PTR_ARCH(struct rr_jit_debug_info) jit_debug_info;
   PTR(void) syscallbuf_code_start;
   PTR(void) syscallbuf_code_end;
   PTR(void) get_pc_thunks_start;
