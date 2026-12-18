@@ -132,6 +132,7 @@ enum CpuMicroarch {
   ARMCortexA720,
   AmpereOne,
   QualcommOryonX1,
+  QualcommOryonX2,
   AppleM1Icestorm,
   AppleM1Firestorm,
   AppleM2Blizzard,
@@ -193,6 +194,20 @@ static uint32_t pmu_semantics_flags;
  * i.e. the provided skid value is exceeded in rare cases.
  */
 #define PMU_SKID_UNBOUNDED (1<<4)
+
+/*
+ * Set if ticks have to be read from a separate counter that does not
+ * generate interrupts.
+ * The kernel throttles a counter that interrupts more than
+ * kernel.perf_event_max_sample_rate times per second: the counter is stopped
+ * in the interrupt handler. We still get our signal, but it is delivered
+ * asynchronously and on these CPUs the tracee can run for a while before that
+ * happens, so we lose the ticks it executes in the meantime.
+ * This doesn't take a very small ticks period on a fast CPU.
+ * A counter that does not interrupt is never throttled, as long as it's not
+ * in the same group as one that does.
+ */
+#define PMU_SEPARATE_MEASURE_COUNTER (1<<5)
 
 struct PmuConfig {
   CpuMicroarch uarch;
@@ -315,6 +330,11 @@ static const PmuConfig pmu_configs[] = {
   { AmpereOne, "AmpereOne", 0x21, 0, 0x6F, 1000, PMU_TICKS_TAKEN_BRANCHES,
     "armv8_pmuv3_0", 0x11, -1, -1 },
   { QualcommOryonX1, "Qualcomm Oryon X1", 0x21, 0, 0x6F, 10000, PMU_TICKS_TAKEN_BRANCHES,
+    "armv8_pmuv3", 0x11, -1, -1 },
+  // STREX_SPEC (0x6F) and STREX_FAIL_SPEC (0x6E) always read zero on this
+  // core, so detect LL/SC usage by counting LDREX_SPEC (0x6C) instead.
+  { QualcommOryonX2, "Qualcomm Oryon X2", 0x21, 0, 0x6C, 10000,
+    PMU_TICKS_TAKEN_BRANCHES | PMU_SEPARATE_MEASURE_COUNTER,
     "armv8_pmuv3", 0x11, -1, -1 },
   { AppleM1Icestorm, "Apple M1 Icestorm", 0x90, 0, 0, 1000, PMU_TICKS_TAKEN_BRANCHES,
     "apple_icestorm_pmu", 0x8c, -1, -1 },
@@ -1253,7 +1273,10 @@ Ticks PerfCounters::read_ticks(Task* t, Error* error) {
     ret = interrupt_val;
   } else {
     uint64_t measure_val = read_counter(fd_ticks_measure);
-    if (measure_val > interrupt_val) {
+    if (perf_attrs[pmu_index].pmu_flags & PMU_SEPARATE_MEASURE_COUNTER) {
+      // The interrupt counter has fewer ticks if it was throttled.
+      ret = measure_val;
+    } else if (measure_val > interrupt_val) {
       // There is some kind of kernel or hardware bug that means we sometimes
       // see more events with IN_TXCP set than without. These are clearly
       // spurious events :-(. For now, work around it by returning the

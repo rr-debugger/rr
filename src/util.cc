@@ -150,24 +150,41 @@ std::string read_ld_path(Task* t, remote_ptr<void> interpreter_base) {
   }
 }
 
-template <typename Arch> void patch_auxv_vdso_arch(RecordTask* t, uintptr_t search, uintptr_t new_entry_native) {
+template <typename Arch, typename F>
+static void patch_auxv_arch(RecordTask* t, uintptr_t search, F new_value) {
   auto stack_ptr = auxv_ptr<Arch>(t);
   std::vector<uint8_t> v = read_auxv_arch<Arch>(t, stack_ptr);
   size_t wsize = sizeof(typename Arch::unsigned_word);
   for (int i = 0; (i + 1)*wsize*2 <= v.size(); ++i) {
     if (*((typename Arch::unsigned_word*)(v.data() + i*2*wsize)) == search) {
       auto entry_ptr = stack_ptr + i*2 + 1;
-      typename Arch::unsigned_word new_entry = new_entry_native;
-      t->write_mem(entry_ptr, new_entry);
-      t->record_local(entry_ptr, &new_entry);
+      typename Arch::unsigned_word old_entry =
+        *((typename Arch::unsigned_word*)(v.data() + (i*2 + 1)*wsize));
+      typename Arch::unsigned_word new_entry = new_value(old_entry);
+      if (new_entry != old_entry) {
+        t->write_mem(entry_ptr, new_entry);
+        t->record_local(entry_ptr, &new_entry);
+      }
       return;
     }
   }
   return;
 }
 
+template <typename Arch> void patch_auxv_vdso_arch(RecordTask* t, uintptr_t search, uintptr_t new_entry_native) {
+  patch_auxv_arch<Arch>(t, search, [&](uintptr_t) { return new_entry_native; });
+}
+
 void patch_auxv_vdso(RecordTask* t, uintptr_t search, uintptr_t new_entry) {
   RR_ARCH_FUNCTION(patch_auxv_vdso_arch, t->arch(), t, search, new_entry);
+}
+
+template <typename Arch> void patch_auxv_clear_bits_arch(RecordTask* t, uintptr_t search, uint64_t bits) {
+  patch_auxv_arch<Arch>(t, search, [&](uint64_t v) { return v & ~bits; });
+}
+
+void patch_auxv_clear_bits(RecordTask* t, uintptr_t search, uint64_t bits) {
+  RR_ARCH_FUNCTION(patch_auxv_clear_bits_arch, t->arch(), t, search, bits);
 }
 
 template <typename Arch> static vector<string> read_env_arch(Task* t) {

@@ -87,6 +87,10 @@ static CpuMicroarch compute_cpu_microarch(const CPUID &cpuid) {
       return ARMCortexA55;
     case 0x001:
       return QualcommOryonX1;
+    case 0x002:
+      // Both the prime and the performance cores of the Snapdragon X2
+      // use this part number (they differ in the variant number).
+      return QualcommOryonX2;
     }
     break;
   case 0x61: // Apple
@@ -428,5 +432,12 @@ void PerfCounters::reset_arch_extras<ARM64Arch>(int pmu_index) {
     struct perf_event_attr attr = perf_attrs[pmu_index].llsc_fail;
     attr.sample_period = 0;
     fd_strex_counter = start_counter(tid, fd_ticks_interrupt, &attr);
+  }
+  if (perf_attrs[pmu_index].pmu_flags & PMU_SEPARATE_MEASURE_COUNTER) {
+    struct perf_event_attr attr = perf_attrs[pmu_index].ticks;
+    attr.sample_period = 0;
+    // This must not be in the same group as `fd_ticks_interrupt`.
+    // The whole group is stopped when one of its counters is throttled.
+    fd_ticks_measure = start_counter(tid, -1, &attr);
   }
 }

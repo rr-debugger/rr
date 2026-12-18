@@ -1527,6 +1527,24 @@ void patch_after_exec_arch<ARM64Arch>(RecordTask* t, Monkeypatcher& patcher) {
     size_t librrpage_base = RR_PAGE_ADDR - AddressSpace::RRPAGE_RECORD_PAGE_OFFSET*PRELOAD_LIBRARY_PAGE_SIZE;
     patch_auxv_vdso(t, AT_SYSINFO_EHDR, librrpage_base);
   }
+
+  // rr does not save and restore the SVE and SME register state and cannot
+  // record the non-deterministic behavior of some of their instructions
+  // (first-fault and non-fault loads), so tell the tracee that
+  // these extensions are not available.
+  // We also have to hide HWCAP_CPUID. The ID registers are emulated
+  // by the kernel when read from userspace. We have no way to intercept
+  // that so we can't change what they say about SVE and SME.
+  // Without HWCAP_CPUID the tracee must not read them at all.
+  // (Reading them is also not safe to do under rr in general since the result
+  // depends on the core the tracee happens to be running on.)
+  patch_auxv_clear_bits(t, AT_HWCAP,
+                        RR_AARCH64_HWCAP_CPUID | RR_AARCH64_HWCAP_SVE_MASK |
+                            RR_AARCH64_HWCAP_SME_MASK);
+  patch_auxv_clear_bits(t, AT_HWCAP2,
+                        RR_AARCH64_HWCAP2_SVE_MASK | RR_AARCH64_HWCAP2_SME_MASK);
+  patch_auxv_clear_bits(t, AT_HWCAP3,
+                        RR_AARCH64_HWCAP3_SVE_MASK | RR_AARCH64_HWCAP3_SME_MASK);
 }
 
 template <>
