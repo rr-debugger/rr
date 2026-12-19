@@ -366,26 +366,6 @@ static int privileged_traced_syscall(int syscallno, long a0, long a1, long a2,
 #define privileged_traced_syscall0(no) privileged_traced_syscall1(no, 0)
 
 /**
- * Make a raw traced syscall using the params in |call|.
- */
-static long traced_raw_syscall(struct syscall_info* call) {
-  if (call->no == SYS_rrcall_rdtsc) {
-    // Handle this specially because the rrcall writes to a memory out-param
-    // and we need to actually modify the outgoing AX/DX registers instead.
-    uint32_t tsc[2];
-    privileged_traced_syscall1(SYS_rrcall_rdtsc, tsc);
-    // Overwrite RDX (syscall arg 3) with our TSC value.
-    call->args[2] = tsc[1];
-    return tsc[0];
-  }
-  /* FIXME: pass |call| to avoid pushing these on the stack
-   * again. */
-  return _raw_syscall(call->no, call->args[0], call->args[1], call->args[2],
-                      call->args[3], call->args[4], call->args[5],
-                      RR_PAGE_SYSCALL_TRACED, 0, 0);
-}
-
-/**
  * Make a raw traced syscall using the params in |call|, privileged.
  */
 static long privileged_traced_raw_syscall(const struct syscall_info* call) {
@@ -531,6 +511,45 @@ static long untraced_syscall_full(int syscallno, long a0, long a1, long a2,
 #define untraced_syscall1(no, a0) untraced_syscall2(no, a0, 0)
 #define untraced_syscall0(no) untraced_syscall1(no, 0)
 
+/**
+ * Return the syscall instruction for an untraced syscall that replay
+ * performs too, to reproduce its effects: RR_PAGE_SYSCALL_UNTRACED, except
+ * during replay of a record that rr aborted during recording, where the
+ * syscall had no effect. Then return RR_PAGE_SYSCALL_UNTRACED_RECORDING_ONLY,
+ * which doesn't perform it during replay. Behaves like
+ * memcpy_input_parameter in terms of hiding differences between recording
+ * and replay.
+ */
+static void* effect_replayed_syscall_instruction(void) {
+  struct syscallbuf_record* rec = (struct syscallbuf_record*)buffer_last();
+  void* instruction = RR_PAGE_SYSCALL_UNTRACED;
+  void* recording_only = RR_PAGE_SYSCALL_UNTRACED_RECORDING_ONLY;
+#if defined(__i386__) || defined(__x86_64__)
+  uint32_t tmp_in_replay = *rr_page_replay_flag_addr();
+  __asm__ __volatile__("andb %3,%b0\n\t"
+                       "cmovne %2,%1\n\t"
+                       "xor %0,%0\n\t"
+                       : "+a"(tmp_in_replay), "+r"(instruction)
+                       : "r"(recording_only), "m"(rec->aborted)
+                       : "cc");
+#elif defined(__aarch64__)
+  unsigned char* globals_in_replay = rr_page_replay_flag_addr();
+  long tmp;
+  __asm__ __volatile__("ldrb %w0, [%0]\n\t"
+                       "ldrb %w2, [%4]\n\t"
+                       "tst %w0, %w2\n\t" // ne -> replay of an aborted record
+                       "csel %1, %3, %1, ne\n\t"
+                       "subs %0, xzr, xzr\n\t"
+                       "mov %2, xzr\n\t"
+                       : "+r"(globals_in_replay), "+r"(instruction), "=&r"(tmp)
+                       : "r"(recording_only), "r"(&rec->aborted)
+                       : "cc", "memory");
+#else
+#error Unknown architecture
+#endif
+  return instruction;
+}
+
 #define untraced_replayed_syscall6(no, a0, a1, a2, a3, a4, a5)                 \
   untraced_syscall_base(no, (uintptr_t)a0, (uintptr_t)a1, (uintptr_t)a2,       \
                         (uintptr_t)a3, (uintptr_t)a4, (uintptr_t)a5,           \
@@ -545,6 +564,12 @@ static long untraced_syscall_full(int syscallno, long a0, long a1, long a2,
   untraced_replayed_syscall3(no, a0, a1, 0)
 #define untraced_replayed_syscall1(no, a0) untraced_replayed_syscall2(no, a0, 0)
 #define untraced_replayed_syscall0(no) untraced_replayed_syscall1(no, 0)
+
+/* An untraced syscall that replay performs too, to reproduce its effects,
+   unless rr aborted it during recording. */
+#define untraced_effect_replayed_syscall3(no, a0, a1, a2)                      \
+  untraced_syscall_base(no, (uintptr_t)a0, (uintptr_t)a1, (uintptr_t)a2, 0, 0, \
+                        0, effect_replayed_syscall_instruction())
 
 static long __attribute__((unused))
 untraced_replay_assist_syscall_base(int syscallno, long a0, long a1, long a2,
@@ -1336,6 +1361,42 @@ static int fd_write_blocks(int fd) {
   fatal("Unknown or corrupted fd class");
 }
 
+/**
+ * During recording, clear |rec->aborted|: rr commits just the header of an
+ * aborted record, so |rec| can lie on bytes that an aborted record's extra
+ * data left behind. During replay, |rec| holds the recorded record, so leave
+ * it unchanged. Behaves like memcpy_input_parameter in terms of hiding
+ * differences between recording and replay.
+ */
+static void clear_aborted_when_recording(struct syscallbuf_record* rec) {
+#if defined(__i386__) || defined(__x86_64__)
+  uint32_t tmp_in_replay = *rr_page_replay_flag_addr();
+  __asm__ __volatile__("test %0,%0\n\t"
+                       "movzbl %1,%0\n\t"
+                       "cmove %2,%0\n\t"
+                       "movb %b0,%1\n\t"
+                       "xor %0,%0\n\t"
+                       : "+a"(tmp_in_replay), "+m"(rec->aborted)
+                       : "r"(0)
+                       : "cc", "memory");
+#elif defined(__aarch64__)
+  unsigned char* globals_in_replay = rr_page_replay_flag_addr();
+  long tmp;
+  __asm__ __volatile__("ldrb %w0, [%0]\n\t"
+                       "ldrb %w1, [%2]\n\t"
+                       "cmp %w0, #0\n\t" // eq -> record
+                       "csel %w1, wzr, %w1, eq\n\t"
+                       "strb %w1, [%2]\n\t"
+                       "subs %0, xzr, xzr\n\t"
+                       "mov %1, xzr\n\t"
+                       : "+r"(globals_in_replay), "=&r"(tmp)
+                       : "r"(&rec->aborted)
+                       : "cc", "memory");
+#else
+#error Unknown architecture
+#endif
+}
+
 static int start_commit_buffered_syscall(int syscallno, void* record_end,
                                          int blockness) {
   void* record_start;
@@ -1372,6 +1433,7 @@ static int start_commit_buffered_syscall(int syscallno, void* record_end,
   rec->syscallno = syscallno;
   rec->desched = MAY_BLOCK == blockness;
   rec->size = record_end - record_start;
+  clear_aborted_when_recording(rec);
 
   if (rec->desched) {
     pid_t pid = 0;
@@ -1479,14 +1541,14 @@ static void __attribute__((noinline)) do_breakpoint(size_t value)
  * Commit the record for a buffered system call.  record_end can be
  * adjusted downward from what was passed to
  * start_commit_buffered_syscall, if not all of the initially
- * requested space is needed.  The result of this function should be
- * returned directly by the kernel syscall hook.
+ * requested space is needed.  Returns 0 if rr aborted the record (because
+ * the system call was interrupted and must be performed as a traced
+ * syscall instead), nonzero otherwise.
  */
 static long commit_raw_syscall(int syscallno, void* record_end, long ret) {
   void* record_start = buffer_last();
   struct syscallbuf_record* rec = record_start;
   struct syscallbuf_hdr* hdr = buffer_hdr();
-  int call_breakpoint = 0;
 
   assert(record_end >= record_start);
   rec->size = record_end - record_start;
@@ -1517,21 +1579,21 @@ static long commit_raw_syscall(int syscallno, void* record_end, long ret) {
     fatal("Record syscall number mismatch");
   }
 
-  if (hdr->abort_commit) {
-    /* We were descheduled in the middle of a may-block
-     * syscall, and it was recorded as a normal entry/exit
-     * pair.  So don't record the syscall in the buffer or
-     * replay will go haywire. */
+  rec->ret = ret;
+  if (rec->aborted) {
+    /* rr interrupted the system call (it blocked, or a seccomp filter
+     * trapped it) and set |aborted|. The system call is performed again by
+     * the traced syscall instruction of the extended jump patch, so commit
+     * just the record header, which replay needs to reproduce the result of
+     * the interrupted system call and the abort. */
     hdr->abort_commit = 0;
     hdr->failed_during_preparation = 0;
-    /* Clear the return value that rr puts there during replay */
-    rec->ret = 0;
+    rec->size = sizeof(struct syscallbuf_record);
+    hdr->num_rec_bytes += sizeof(struct syscallbuf_record);
   } else {
-    rec->ret = ret;
     // Finish 'rec' first before updating num_rec_bytes, since
     // rr might read the record anytime after this update.
     hdr->num_rec_bytes += stored_record_size(rec->size);
-    call_breakpoint = 1;
   }
 
   if (rec->desched) {
@@ -1545,23 +1607,62 @@ static long commit_raw_syscall(int syscallno, void* record_end, long ret) {
 
   buffer_hdr()->locked &= ~SYSCALLBUF_LOCKED_TRACEE;
 
-  if (call_breakpoint) {
-    /* Call the breakpoint function corresponding to the record we just
-     * committed. This function just returns, but during replay it gives rr
-     * a chance to set a breakpoint for when a specific syscallbuf record
-     * has been processed.
-     */
-    do_breakpoint(hdr->num_rec_bytes/8);
-    /* Force a tick now.
-     * During replay, if an async event (SIGKILL) happens between committing the syscall
-     * above and before this forced tick, we can detect that because the number of ticks
-     * recorded for the SIGKILL will be less than or equal to the number of ticks reported
-     * when the replay hits do_breakpoint.
-     */
-    force_tick();
-  }
+  /* Call the breakpoint function corresponding to the record we just
+   * committed. This function just returns, but during replay it gives rr
+   * a chance to set a breakpoint for when a specific syscallbuf record
+   * has been processed.
+   */
+  do_breakpoint(hdr->num_rec_bytes / 8);
+  /* Force a tick now.
+   * During replay, if an async event (SIGKILL) happens between committing the
+   * syscall above and before this forced tick, we can detect that because the
+   * number of ticks recorded for the SIGKILL will be less than or equal to the
+   * number of ticks reported when the replay hits do_breakpoint.
+   */
+  force_tick();
 
-  return ret;
+  return !rec->aborted;
+}
+
+/**
+ * Set the value the application sees as the result of the system call
+ * described by |call|. The syscall hook trampoline loads the result register
+ * from |call|.
+ */
+static void set_return_value(struct syscall_info* call, long ret) {
+#ifdef __aarch64__
+  call->args[0] = ret;
+#else
+  call->no = ret;
+#endif
+}
+
+/**
+ * The value the syscall hook trampoline loads into the result register from
+ * |call|.
+ */
+static long get_return_value(const struct syscall_info* call) {
+#ifdef __aarch64__
+  return call->args[0];
+#else
+  return call->no;
+#endif
+}
+
+/**
+ * Commit the record for a buffered system call with result |ret| and return
+ * what the syscall hook should return: 1 after making |ret| the result of the
+ * system call, or 0 if rr aborted the record, in which case the system call
+ * must be performed by the traced syscall instruction in the extended jump
+ * patch.
+ */
+static long commit_syscall_result(struct syscall_info* call, int syscallno,
+                                  void* record_end, long ret) {
+  if (!commit_raw_syscall(syscallno, record_end, ret)) {
+    return 0;
+  }
+  set_return_value(call, ret);
+  return 1;
 }
 
 /**
@@ -1744,11 +1845,11 @@ static long sys_generic_nonblocking(struct syscall_info* call) {
   long ret;
 
   if (!start_commit_buffered_syscall(call->no, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall6(call->no, call->args[0], call->args[1], call->args[2],
                           call->args[3], call->args[4], call->args[5]);
-  return commit_raw_syscall(call->no, ptr, ret);
+  return commit_syscall_result(call, call->no, ptr, ret);
 }
 
 /**
@@ -1770,16 +1871,16 @@ static long sys_generic_nonblocking_fd(struct syscall_info* call) {
   long ret;
 
   if (!start_commit_buffered_syscall(call->no, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall6(call->no, fd, call->args[1], call->args[2],
                           call->args[3], call->args[4], call->args[5]);
-  return commit_raw_syscall(call->no, ptr, ret);
+  return commit_syscall_result(call, call->no, ptr, ret);
 }
 
 static long sys_dup(struct syscall_info* call) {
   long ret = sys_generic_nonblocking_fd(call);
-  if (ret >= 0) {
+  if (ret && get_return_value(call) >= 0) {
     note_writable_fd_created();
   }
   return ret;
@@ -1799,7 +1900,8 @@ static long privileged_sys_generic_nonblocking_fd(const struct syscall_info* cal
   }
   ret = privileged_untraced_syscall6(call->no, fd, call->args[1], call->args[2],
                                      call->args[3], call->args[4], call->args[5]);
-  return commit_raw_syscall(call->no, ptr, ret);
+  commit_raw_syscall(call->no, ptr, ret);
+  return ret;
 }
 
 static long sys_clock_gettime(struct syscall_info* call) {
@@ -1818,7 +1920,7 @@ static long sys_clock_gettime(struct syscall_info* call) {
     ptr += sizeof(*tp2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall2(syscallno, clk_id, tp2);
   if (tp && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
@@ -1826,7 +1928,7 @@ static long sys_clock_gettime(struct syscall_info* call) {
        our library. */
     *tp = *tp2;
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 #ifdef SYS_clock_gettime64
@@ -1852,7 +1954,7 @@ static long sys_clock_gettime64(struct syscall_info* call) {
     ptr += sizeof(*tp2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall2(syscallno, clk_id, tp2);
   if (tp && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
@@ -1860,7 +1962,7 @@ static long sys_clock_gettime64(struct syscall_info* call) {
        our library. */
     *tp = *tp2;
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -1875,7 +1977,15 @@ static long sys_creat(struct syscall_info* call) {
    *   O_CREAT|O_WRONLY|O_TRUNC. */
   struct syscall_info open_call =
     { SYS_open, { (long)pathname, O_CREAT | O_TRUNC | O_WRONLY, mode } };
-  return sys_open(&open_call);
+  long ret = sys_open(&open_call);
+  if (!ret)
+    return ret;
+#ifdef __aarch64__
+  set_return_value(call, open_call.args[0]);
+#else
+  set_return_value(call, open_call.no);
+#endif
+  return ret;
 }
 #endif
 
@@ -1893,10 +2003,10 @@ static int sys_fcntl64_no_outparams(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall3(syscallno, fd, cmd, arg);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static int sys_fcntl64_own_ex(struct syscall_info* call) {
@@ -1917,7 +2027,7 @@ static int sys_fcntl64_own_ex(struct syscall_info* call) {
     ptr += sizeof(*owner2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   if (owner2) {
     memcpy_input_parameter(owner2, owner, sizeof(*owner2));
@@ -1926,13 +2036,13 @@ static int sys_fcntl64_own_ex(struct syscall_info* call) {
   if (owner2 && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(owner, owner2, sizeof(*owner));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static int sys_fcntl64_setlk64(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Releasing a lock could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = RR_FCNTL_SYSCALL;
@@ -1951,7 +2061,7 @@ static int sys_fcntl64_setlk64(struct syscall_info* call) {
     ptr += sizeof(*lock2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   if (lock2) {
     memcpy_input_parameter(lock2, lock, sizeof(*lock2));
@@ -1960,13 +2070,13 @@ static int sys_fcntl64_setlk64(struct syscall_info* call) {
   if (lock2 && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(lock, lock2, sizeof(*lock));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static int sys_fcntl64_setlkw64(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Releasing a lock could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = RR_FCNTL_SYSCALL;
@@ -1980,10 +2090,10 @@ static int sys_fcntl64_setlkw64(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall3(syscallno, fd, cmd, lock);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 #if defined(SYS_fcntl64)
@@ -1997,7 +2107,7 @@ static long sys_fcntl(struct syscall_info* call)
   switch (call->args[1]) {
     case F_DUPFD: {
       long ret = sys_fcntl64_no_outparams(call);
-      if (ret >= 0) {
+      if (ret && get_return_value(call) >= 0) {
         note_writable_fd_created();
       }
       return ret;
@@ -2007,7 +2117,7 @@ static long sys_fcntl(struct syscall_info* call)
       if (call->args[2] == O_DIRECT) {
         /* This needs to go to rr so we can disable syscall buffering
            on this fd. */
-        return traced_raw_syscall(call);
+        return 0;
       }
       /* Falls through. */
     case F_GETFD:
@@ -2043,7 +2153,7 @@ static long sys_fcntl(struct syscall_info* call)
       return sys_fcntl64_setlkw64(call);
 
     default:
-      return traced_raw_syscall(call);
+      return 0;
   }
 }
 
@@ -2074,12 +2184,12 @@ static long sys_flistxattr(struct syscall_info* call) {
     ptr += size;
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(syscallno, fd, buf2, size);
   ptr = copy_output_buffer(ret_buf_len(ret, size), ptr, buf, buf2);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_safe_nonblocking_ioctl(struct syscall_info* call) {
@@ -2090,10 +2200,10 @@ static long sys_safe_nonblocking_ioctl(struct syscall_info* call) {
   long ret;
 
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall3(syscallno, fd, call->args[1], call->args[2]);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_ioctl_fionread(struct syscall_info* call) {
@@ -2110,13 +2220,13 @@ static long sys_ioctl_fionread(struct syscall_info* call) {
     ptr += sizeof(*value);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall3(syscallno, fd, FIONREAD, buf);
   if (buf && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(value, buf, sizeof(*value));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_ioctl(struct syscall_info* call) {
@@ -2128,7 +2238,7 @@ static long sys_ioctl(struct syscall_info* call) {
     case FIONREAD:
       return sys_ioctl_fionread(call);
     default:
-      return traced_raw_syscall(call);
+      return 0;
   }
 }
 
@@ -2142,7 +2252,7 @@ static long sys_futex(struct syscall_info* call) {
      in which case we're at most doubling the overhead of the combined
      wait + wakeup. */
   if (globals.in_chaos) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   int op = call->args[1];
@@ -2170,7 +2280,7 @@ static long sys_futex(struct syscall_info* call) {
      * special processing in the tracer process (in addition to
      * not being worth doing for perf reasons). */
     default:
-      return traced_raw_syscall(call);
+      return 0;
   }
 
   const int syscallno = SYS_futex;
@@ -2201,7 +2311,7 @@ static long sys_futex(struct syscall_info* call) {
   /* See above; it's not worth buffering may-block futex
    * calls. */
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall6(syscallno, uaddr, op, val, timeout, uaddr2, val3);
@@ -2215,7 +2325,7 @@ static long sys_futex(struct syscall_info* call) {
   if (saved_uaddr2) {
     copy_futex_int(saved_uaddr2, uaddr2);
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_getrandom(struct syscall_info* call) {
@@ -2235,12 +2345,12 @@ static long sys_getrandom(struct syscall_info* call) {
     ptr += buf_len;
   }
   if (!start_commit_buffered_syscall(call->no, ptr, (flags & GRND_NONBLOCK) ? WONT_BLOCK : MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(call->no, buf2, buf_len, flags);
   ptr = copy_output_buffer(ret, ptr, buf, buf2);
-  return commit_raw_syscall(call->no, ptr, ret);
+  return commit_syscall_result(call, call->no, ptr, ret);
 }
 
 static long sys_generic_getdents(struct syscall_info* call) {
@@ -2257,12 +2367,12 @@ static long sys_generic_getdents(struct syscall_info* call) {
     ptr += count;
   }
   if (!start_commit_buffered_syscall(call->no, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(call->no, fd, buf2, count);
   ptr = copy_output_buffer(ret, ptr, buf, buf2);
-  return commit_raw_syscall(call->no, ptr, ret);
+  return commit_syscall_result(call, call->no, ptr, ret);
 }
 
 #if defined(SYS_getdents)
@@ -2299,7 +2409,7 @@ static long sys_gettimeofday(struct syscall_info* call) {
     ptr += sizeof(*tzp2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall2(syscallno, tp2, tzp2);
   if (ret >= 0 && !buffer_hdr()->failed_during_preparation) {
@@ -2314,7 +2424,7 @@ static long sys_gettimeofday(struct syscall_info* call) {
       *tzp = *tzp2;
     }
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_generic_getxattr(struct syscall_info* call) {
@@ -2332,12 +2442,12 @@ static long sys_generic_getxattr(struct syscall_info* call) {
     ptr += size;
   }
   if (!start_commit_buffered_syscall(call->no, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall4(call->no, path, name, value2, size);
   ptr = copy_output_buffer(ret_buf_len(ret, size), ptr, value, value2);
-  return commit_raw_syscall(call->no, ptr, ret);
+  return commit_syscall_result(call, call->no, ptr, ret);
 }
 
 static long sys_getxattr(struct syscall_info* call) {
@@ -2363,12 +2473,12 @@ static long sys_fgetxattr(struct syscall_info* call) {
     ptr += size;
   }
   if (!start_commit_buffered_syscall(call->no, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall4(call->no, fd, name, value2, size);
   ptr = copy_output_buffer(ret_buf_len(ret, size), ptr, value, value2);
-  return commit_raw_syscall(call->no, ptr, ret);
+  return commit_syscall_result(call, call->no, ptr, ret);
 }
 
 static long sys_generic_listxattr(struct syscall_info* call) {
@@ -2385,12 +2495,12 @@ static long sys_generic_listxattr(struct syscall_info* call) {
     ptr += size;
   }
   if (!start_commit_buffered_syscall(call->no, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(call->no, path, buf2, size);
   ptr = copy_output_buffer(ret_buf_len(ret, size), ptr, buf, buf2);
-  return commit_raw_syscall(call->no, ptr, ret);
+  return commit_syscall_result(call, call->no, ptr, ret);
 }
 
 static long sys_listxattr(struct syscall_info* call) {
@@ -2421,7 +2531,7 @@ static long sys__llseek(struct syscall_info* call) {
     ptr += sizeof(*result2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   if (result2) {
@@ -2432,7 +2542,7 @@ static long sys__llseek(struct syscall_info* call) {
   if (result2) {
     *result = *result2;
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -2463,7 +2573,7 @@ static long sys_madvise(struct syscall_info* call) {
     case MADV_FREE:
       break;
     default:
-      return traced_raw_syscall(call);
+      return 0;
   }
 
   ptr = prep_syscall();
@@ -2471,7 +2581,7 @@ static long sys_madvise(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   if (advice == MADV_FREE) {
@@ -2479,24 +2589,23 @@ static long sys_madvise(struct syscall_info* call) {
     // nondeterminism. NB: Since we veto this, we *don't* need to
     // execute it during replay.
     ret = privileged_untraced_syscall3(syscallno, addr, length, -1);
-    return commit_raw_syscall(syscallno, ptr, ret);
+    return commit_syscall_result(call, syscallno, ptr, ret);
   } else if (advice == MADV_DONTNEED) {
     ret = privileged_untraced_syscall3(syscallno, addr, length, MADV_COLD);
-    commit_raw_syscall(syscallno, ptr, ret);
-    if (ret < 0) {
-      return traced_raw_syscall(call);
+    if (!commit_raw_syscall(syscallno, ptr, ret) || ret < 0) {
+      return 0;
     }
     ptr = prep_syscall();
     if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-      return traced_raw_syscall(call);
+      return 0;
     }
   }
 
   /* Ensure this syscall happens during replay. In particular MADV_DONTNEED
    * must be executed.
    */
-  ret = untraced_replayed_syscall3(syscallno, addr, length, advice);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  ret = untraced_effect_replayed_syscall3(syscallno, addr, length, advice);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_mprotect(struct syscall_info* call) {
@@ -2511,7 +2620,7 @@ static long sys_mprotect(struct syscall_info* call) {
 
   if ((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) || !buffer_hdr() ||
       buffer_hdr()->mprotect_record_count >= MPROTECT_RECORD_COUNT) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ptr = prep_syscall();
@@ -2519,21 +2628,21 @@ static long sys_mprotect(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   mrec = &globals.mprotect_records[buffer_hdr()->mprotect_record_count++];
   mrec->start = (uint64_t)(uintptr_t)addr;
   mrec->size = length;
   mrec->prot = prot;
-  ret = untraced_replayed_syscall3(syscallno, addr, length, prot);
+  ret = untraced_effect_replayed_syscall3(syscallno, addr, length, prot);
   if (ret < 0 && ret != -ENOMEM) {
     /* indicate that nothing was mprotected */
     mrec->size = 0;
   }
   buffer_hdr()->mprotect_record_count_completed++;
 
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 /* Writable opens can be buffered only if they're O_EXCL | O_CREAT, because
@@ -2581,7 +2690,8 @@ static int check_file_open_ok(struct syscall_info* call, int ret, struct check_o
      from doing anything, so there is nothing for us to do here and we shouldn't
      try to interpret the "syscall result". */
   if (state.did_fail_during_preparation || ret < 0) {
-    return ret;
+    set_return_value(call, ret);
+    return 1;
   }
   char buf[100];
   sprintf(buf, "/proc/self/fd/%d", ret);
@@ -2598,7 +2708,8 @@ static int check_file_open_ok(struct syscall_info* call, int ret, struct check_o
   if (link_ret >= 0 && link_ret < (ssize_t)sizeof(link)) {
     link[link_ret] = 0;
     if (allow_buffered_open(link)) {
-      return ret;
+      set_return_value(call, ret);
+      return 1;
     }
   }
   /* Clean up by closing the file descriptor we should not have opened and
@@ -2610,7 +2721,7 @@ static int check_file_open_ok(struct syscall_info* call, int ret, struct check_o
      syscall, but that's a bit more complicated and we're already on
      the slow (and hopefully rare) path. */
   privileged_traced_syscall1(SYS_close, ret);
-  return traced_raw_syscall(call);
+  return 0;
 }
 
 static struct check_open_state capture_check_open_state(void) {
@@ -2624,7 +2735,7 @@ static struct check_open_state capture_check_open_state(void) {
 static long sys_open(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Opening a FIFO could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_open;
@@ -2637,29 +2748,31 @@ static long sys_open(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!supported_open(pathname, flags)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ptr = prep_syscall();
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(syscallno, pathname, flags, mode);
   struct check_open_state state = capture_check_open_state();
-  ret = commit_raw_syscall(syscallno, ptr, ret);
-  ret = check_file_open_ok(call, ret, state);
+  if (!commit_raw_syscall(syscallno, ptr, ret))
+    return 0;
+  if (!check_file_open_ok(call, ret, state))
+    return 0;
   if (ret >= 0 && allow_buffered_writable_open(flags)) {
     note_writable_fd_created();
   }
-  return ret;
+  return 1;
 }
 #endif
 
 static long sys_openat(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Opening a FIFO could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_openat;
@@ -2673,29 +2786,31 @@ static long sys_openat(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!supported_open(pathname, flags)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ptr = prep_syscall();
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall4(syscallno, dirfd, pathname, flags, mode);
   struct check_open_state state = capture_check_open_state();
-  ret = commit_raw_syscall(syscallno, ptr, ret);
-  ret = check_file_open_ok(call, ret, state);
+  if (!commit_raw_syscall(syscallno, ptr, ret))
+    return 0;
+  if (!check_file_open_ok(call, ret, state))
+    return 0;
   if (ret >= 0 && allow_buffered_writable_open(flags)) {
     note_writable_fd_created();
   }
-  return ret;
+  return 1;
 }
 
 #if defined(SYS_openat2)
 static long sys_openat2(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Opening a FIFO could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_openat2;
@@ -2710,22 +2825,24 @@ static long sys_openat2(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!supported_open(pathname, how->flags)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ptr = prep_syscall();
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall4(syscallno, dirfd, pathname, how, how_size);
   struct check_open_state state = capture_check_open_state();
-  ret = commit_raw_syscall(syscallno, ptr, ret);
-  ret = check_file_open_ok(call, ret, state);
+  if (!commit_raw_syscall(syscallno, ptr, ret))
+    return 0;
+  if (!check_file_open_ok(call, ret, state))
+    return 0;
   if (ret >= 0 && allow_buffered_writable_open(how->flags)) {
     note_writable_fd_created();
   }
-  return ret;
+  return 1;
 }
 #endif
 
@@ -2758,7 +2875,7 @@ static long sys_poll(struct syscall_info* call) {
     ptr += nfds * sizeof(*fds2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   if (fds2) {
     memcpy_input_parameter(fds2, fds, nfds * sizeof(*fds2));
@@ -2784,14 +2901,17 @@ static long sys_poll(struct syscall_info* call) {
      * incorrectly trashing 'fds'. */
     local_memcpy(fds, fds2, nfds * sizeof(*fds));
   }
-  commit_raw_syscall(syscallno, ptr, ret);
+  if (!commit_raw_syscall(syscallno, ptr, ret)) {
+    return 0;
+  }
 
   if (ret != 0 || timeout == 0) {
-    return ret;
+    set_return_value(call, ret);
+    return 1;
   }
   /* The syscall didn't return anything, and we should have blocked.
      Just perform a raw syscall now since we're almost certain to block. */
-  return traced_raw_syscall(call);
+  return 0;
 }
 #endif
 
@@ -2808,7 +2928,7 @@ static long sys_ppoll(struct syscall_info* call) {
     // See ppoll_deliver. ppoll calls that temporarily change the
     // sigmask are hard to handle; we may get a signal that we can't
     // deliver later because it's blocked by the application.
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   void* ptr = prep_syscall();
@@ -2822,7 +2942,7 @@ static long sys_ppoll(struct syscall_info* call) {
     ptr += nfds * sizeof(*fds2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   if (fds2) {
     memcpy_input_parameter(fds2, fds, nfds * sizeof(*fds2));
@@ -2849,14 +2969,17 @@ static long sys_ppoll(struct syscall_info* call) {
      * incorrectly trashing 'fds'. */
     local_memcpy(fds, fds2, nfds * sizeof(*fds));
   }
-  commit_raw_syscall(syscallno, ptr, ret);
+  if (!commit_raw_syscall(syscallno, ptr, ret)) {
+    return 0;
+  }
 
   if (ret != 0 || (tmo_p && tmo_p->tv_sec == 0 && tmo_p->tv_nsec == 0)) {
-    return ret;
+    set_return_value(call, ret);
+    return 1;
   }
   /* The syscall didn't return anything, and we should have blocked.
      Just perform a raw syscall now since we're almost certain to block. */
-  return traced_raw_syscall(call);
+  return 0;
 }
 #endif
 
@@ -2883,7 +3006,7 @@ static long sys_epoll_wait(struct syscall_info* call) {
     ptr += max_events * sizeof(*events2);
   }
   if (!start_commit_buffered_syscall(call->no, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   /* Try a no-timeout version of the syscall first. If this doesn't return
@@ -2897,18 +3020,21 @@ static long sys_epoll_wait(struct syscall_info* call) {
     call->args[4] /*sigmask*/, call->args[5] /*sizeof(*sigmask)*/);
 
   ptr = copy_output_buffer(ret * sizeof(*events2), ptr, events, events2);
-  ret = commit_raw_syscall(call->no, ptr, ret);
+  if (!commit_raw_syscall(call->no, ptr, ret)) {
+    return 0;
+  }
   if (timeout == 0 || ret != 0) {
     /* If we got some real results or an error we can just
        return immediately.
        If we got no results and the timeout was 0, we can just return 0.
      */
-    return ret;
+    set_return_value(call, ret);
+    return 1;
   }
   /* Some timeout was requested and there are no results pending.
      We just have to wait, so we do a traced syscall.
   */
-  return traced_raw_syscall(call);
+  return 0;
 }
 
 struct timespec64 {
@@ -2936,7 +3062,7 @@ static long sys_epoll_pwait2(struct syscall_info* call) {
     ptr += max_events * sizeof(*events2);
   }
   if (!start_commit_buffered_syscall(call->no, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   /* Try a no-timeout version of the syscall first. If this doesn't return
@@ -2949,19 +3075,22 @@ static long sys_epoll_pwait2(struct syscall_info* call) {
     call->args[4] /*sigmask*/, call->args[5] /*sizeof(*sigmask)*/);
 
   ptr = copy_output_buffer(ret * sizeof(*events2), ptr, events, events2);
-  ret = commit_raw_syscall(call->no, ptr, ret);
+  if (!commit_raw_syscall(call->no, ptr, ret)) {
+    return 0;
+  }
   if ((timeout && timeout->tv_sec == 0 && timeout->tv_nsec == 0) ||
       ret != 0) {
     /* If we got some real results or an error we can just
        return immediately.
        If we got no results and the timeout was 0, we can just return 0.
      */
-    return ret;
+    set_return_value(call, ret);
+    return 1;
   }
   /* Some timeout was requested and there are no results pending.
      We just have to wait, so we do a traced syscall.
   */
-  return traced_raw_syscall(call);
+  return 0;
 }
 #endif
 
@@ -2970,7 +3099,7 @@ static long sys_epoll_pwait2(struct syscall_info* call) {
 static long sys_read(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Reading from a pipe could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_read;
@@ -3033,12 +3162,10 @@ static long sys_read(struct syscall_info* call) {
         ioctl_ret =
             privileged_untraced_syscall3(SYS_ioctl, thread_locals->cloned_file_data_fd,
                                          BTRFS_IOC_CLONE_RANGE, &ioctl_args);
-        ioctl_ret = commit_raw_syscall(SYS_ioctl, ioctl_ptr, ioctl_ret);
+        commit_raw_syscall(SYS_ioctl, ioctl_ptr, ioctl_ret);
       }
 
       if (ioctl_ret >= 0) {
-        struct syscall_info read_call = { SYS_read,
-                                          { fd, (long)buf, count, 0, 0, 0 } };
         thread_locals->cloned_file_data_offset += count;
 
         replay_only_syscall3(SYS_dup3, thread_locals->cloned_file_data_fd, fd, 0);
@@ -3046,12 +3173,12 @@ static long sys_read(struct syscall_info* call) {
         ptr = prep_syscall();
         if (count > thread_locals->usable_scratch_size) {
           if (!start_commit_buffered_syscall(SYS_read, ptr, WONT_BLOCK)) {
-            return traced_raw_syscall(&read_call);
+            return 0;
           }
           ret = untraced_replayed_syscall3(SYS_read, fd, buf, count);
         } else {
           if (!start_commit_buffered_syscall(SYS_read, ptr, MAY_BLOCK)) {
-            return traced_raw_syscall(&read_call);
+            return 0;
           }
           ret = untraced_replayed_syscall3(SYS_read, fd,
                                            thread_locals->scratch_buf, count);
@@ -3062,8 +3189,7 @@ static long sys_read(struct syscall_info* call) {
         // ReplaySession::flush_syscallbuf instead of
         // ReplaySession::enter_syscall or something similar.
         replay_only_syscall1(SYS_close, fd);
-        ret = commit_raw_syscall(SYS_read, ptr, ret);
-        return ret;
+        return commit_syscall_result(call, SYS_read, ptr, ret);
       }
     }
   }
@@ -3077,12 +3203,12 @@ static long sys_read(struct syscall_info* call) {
     ptr += count;
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(syscallno, fd, buf2, count);
   ptr = copy_output_buffer(ret, ptr, buf, buf2);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 /* On x86-32, pread/pwrite take the offset in two registers. We don't bother
@@ -3109,12 +3235,12 @@ static long sys_pread64(struct syscall_info* call) {
     ptr += count;
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall4(syscallno, fd, buf2, count, offset);
   ptr = copy_output_buffer(ret, ptr, buf, buf2);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3136,12 +3262,12 @@ static long sys_readlink(struct syscall_info* call) {
     ptr += bufsiz;
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(syscallno, path, buf2, bufsiz);
   ptr = copy_output_buffer(ret, ptr, buf, buf2);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3166,7 +3292,7 @@ static long sys_readlinkat(struct syscall_info* call, int privileged) {
     if (privileged) {
       return privileged_traced_raw_syscall(call);
     }
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   if (privileged) {
@@ -3175,14 +3301,18 @@ static long sys_readlinkat(struct syscall_info* call, int privileged) {
     ret = untraced_syscall4(syscallno, dirfd, path, buf2, bufsiz);
   }
   ptr = copy_output_buffer(ret, ptr, buf, buf2);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  if (privileged) {
+    commit_raw_syscall(syscallno, ptr, ret);
+    return ret;
+  }
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 #if defined(SYS_socketcall)
 static long sys_socketcall_recv(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Reading from a socket could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_socketcall;
@@ -3204,7 +3334,7 @@ static long sys_socketcall_recv(struct syscall_info* call) {
     ptr += len;
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   new_args[0] = sockfd;
@@ -3214,7 +3344,7 @@ static long sys_socketcall_recv(struct syscall_info* call) {
   ret = untraced_syscall2(SYS_socketcall, SYS_RECV, new_args);
   /* Account for MSG_TRUNC */
   ptr = copy_output_buffer(ret_buf_len(ret, len), ptr, buf, buf2);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_socketcall(struct syscall_info* call) {
@@ -3222,7 +3352,7 @@ static long sys_socketcall(struct syscall_info* call) {
     case SYS_RECV:
       return sys_socketcall_recv(call);
     default:
-      return traced_raw_syscall(call);
+      return 0;
   }
 }
 #endif
@@ -3231,7 +3361,7 @@ static long sys_socketcall(struct syscall_info* call) {
 static long sys_recvfrom(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Reading from a socket could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_recvfrom;
@@ -3269,7 +3399,7 @@ static long sys_recvfrom(struct syscall_info* call) {
     ptr += len;
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   if (addrlen) {
     memcpy_input_parameter(addrlen2, addrlen, sizeof(*addrlen2));
@@ -3290,7 +3420,7 @@ static long sys_recvfrom(struct syscall_info* call) {
     }
   }
   ptr = copy_output_buffer(ret_buf_len(ret, len), ptr, buf, buf2);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3309,7 +3439,7 @@ static int msg_received_file_descriptors(struct msghdr* msg) {
 static long sys_recvmsg(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Reading from a socket could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_recvmsg;
@@ -3344,7 +3474,7 @@ static long sys_recvmsg(struct syscall_info* call) {
     ptr += msg->msg_iov[i].iov_len;
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   /**
@@ -3417,7 +3547,7 @@ static long sys_recvmsg(struct syscall_info* call) {
      */
     ptr_end = ptr_overwritten_end;
   }
-  return commit_raw_syscall(syscallno, ptr_end, ret);
+  return commit_syscall_result(call, syscallno, ptr_end, ret);
 }
 #endif
 
@@ -3425,7 +3555,7 @@ static long sys_recvmsg(struct syscall_info* call) {
 static long sys_sendmsg(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Sending to a socket could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_sendmsg;
@@ -3439,12 +3569,11 @@ static long sys_sendmsg(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(syscallno, sockfd, msg, flags);
-
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3452,7 +3581,7 @@ static long sys_sendmsg(struct syscall_info* call) {
 static long sys_sendto(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Sending to a socket could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_sendto;
@@ -3469,13 +3598,12 @@ static long sys_sendto(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret =
       untraced_syscall6(syscallno, sockfd, buf, len, flags, dest_addr, addrlen);
-
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3491,17 +3619,17 @@ static long sys_setsockopt(struct syscall_info* call) {
   if (level == SOL_PACKET &&
       (optname == PACKET_RX_RING || optname == PACKET_TX_RING)) {
     // Let rr intercept this (and probably disable it)
-    return traced_raw_syscall(call);
+    return 0;
   }
   if (level == SOL_NETLINK &&
       (optname == NETLINK_RX_RING || optname == NETLINK_TX_RING)) {
     // Let rr intercept this (and probably disable it)
-    return traced_raw_syscall(call);
+    return 0;
   }
   if ((level == SOL_IP && optname == IPT_SO_SET_REPLACE) ||
       (level == SOL_IPV6 && optname == IPV6T_SO_SET_REPLACE)) {
     // Let rr intercept this because it has output parameters :-(
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   void* ptr = prep_syscall_for_fd(sockfd);
@@ -3510,12 +3638,11 @@ static long sys_setsockopt(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall5(syscallno, sockfd, level, optname, optval, optlen);
-
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3531,7 +3658,7 @@ static long sys_getsockopt(struct syscall_info* call) {
   void* optval2;
 
   if (!optlen || !optval) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   void* ptr = prep_syscall_for_fd_read(sockfd);
@@ -3545,7 +3672,7 @@ static long sys_getsockopt(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   memcpy_input_parameter(optlen2, optlen, sizeof(*optlen2));
@@ -3567,7 +3694,7 @@ static long sys_getsockopt(struct syscall_info* call) {
     local_memcpy(optlen, optlen2, sizeof(*optlen));
   }
 
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3597,7 +3724,7 @@ static long sys_getsockname(struct syscall_info* call) {
   }
 
   if (!start_commit_buffered_syscall(syscallno, ptr, MAY_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(syscallno, sockfd, addr2, addrlen2);
@@ -3610,7 +3737,7 @@ static long sys_getsockname(struct syscall_info* call) {
     local_memcpy(addrlen, addrlen2, sizeof(*addrlen));
   }
 
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3632,13 +3759,13 @@ static long sys_socketpair(struct syscall_info* call) {
   sv2 = ptr;
   ptr += sizeof(*sv2);
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall4(syscallno, domain, type, protocol, sv2);
   if (ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(sv, sv2, sizeof(*sv));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3656,13 +3783,13 @@ static long sys_uname(struct syscall_info* call) {
   buf2 = ptr;
   ptr += bufsize;
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall1(syscallno, buf2);
   if (ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(buf, buf2, bufsize);
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 
@@ -3677,14 +3804,14 @@ static long sys_time(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall1(syscallno, NULL);
   if (tp) {
     /* No error is possible here. */
     *tp = ret;
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3712,13 +3839,13 @@ static long sys_xstat64(struct syscall_info* call) {
     ptr += sizeof(*buf2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall2(syscallno, what, buf2);
   if (buf2 && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(buf, buf2, sizeof(*buf));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 #ifdef SYS_statx
@@ -3736,7 +3863,7 @@ static long sys_statx(struct syscall_info* call) {
     ptr += sizeof(*buf2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall5(syscallno,
     call->args[0], call->args[1], call->args[2], call->args[3],
@@ -3744,7 +3871,7 @@ static long sys_statx(struct syscall_info* call) {
   if (buf2 && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(buf, buf2, sizeof(*buf));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 #endif
 
@@ -3765,14 +3892,14 @@ static long sys_fstatat(struct syscall_info* call) {
   }
 
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall4(syscallno,
     call->args[0], call->args[1], buf2, call->args[3]);
   if (buf2 && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(buf, buf2, sizeof(*buf));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_quotactl(struct syscall_info* call) {
@@ -3783,7 +3910,7 @@ static long sys_quotactl(struct syscall_info* call) {
   void* addr = (void*)call->args[3];
 
   if ((cmd >> SUBCMDSHIFT) != Q_GETQUOTA) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   void* ptr = prep_syscall();
@@ -3795,13 +3922,13 @@ static long sys_quotactl(struct syscall_info* call) {
     ptr += sizeof(*buf2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall4(syscallno, cmd, special, id, buf2);
   if (buf2 && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(addr, buf2, sizeof(*buf2));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_statfs(struct syscall_info* call) {
@@ -3823,37 +3950,40 @@ static long sys_statfs(struct syscall_info* call) {
     ptr += sizeof(*buf2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall2(syscallno, what, buf2);
   if (buf2 && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(buf, buf2, sizeof(*buf));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 /**
  * Only a task's ptracer can write to its non-writable memory through
  * /proc/<pid>/mem when the kernel has CONFIG_PROC_MEM_FORCE_PTRACE=y.
  * rr is the actual ptracer, so such a write fails with EIO here but rr
- * can do it for us if we do a raw syscall.
+ * can do it for us if the extended jump patch performs the syscall as a
+ * traced syscall. Like commit_syscall_result, but returns 0 for that too.
  */
-static long commit_raw_syscall_with_retry(struct syscall_info* call,
-                                          enum syscallbuf_fd_classes cls,
-                                          int syscallno,
-                                          void* ptr,
-                                          long ret) {
-  ret = commit_raw_syscall(syscallno, ptr, ret);
-  if (ret == -EIO && cls == FD_CLASS_PROC_MEM) {
-    return traced_raw_syscall(call);
+static long commit_syscall_result_with_retry(struct syscall_info* call,
+                                             enum syscallbuf_fd_classes cls,
+                                             int syscallno, void* ptr,
+                                             long ret) {
+  if (!commit_raw_syscall(syscallno, ptr, ret)) {
+    return 0;
   }
-  return ret;
+  if (ret == -EIO && cls == FD_CLASS_PROC_MEM) {
+    return 0;
+  }
+  set_return_value(call, ret);
+  return 1;
 }
 
 static long sys_write(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Writing to a pipe or FIFO could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   const int syscallno = SYS_write;
@@ -3868,12 +3998,12 @@ static long sys_write(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, fd_write_blocks(fd))) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(syscallno, fd, buf, count);
 
-  return commit_raw_syscall_with_retry(call, cls, syscallno, ptr, ret);
+  return commit_syscall_result_with_retry(call, cls, syscallno, ptr, ret);
 }
 
 /* On x86-32, pread/pwrite take the offset in two registers. We don't bother
@@ -3889,13 +4019,13 @@ static long sys_pwrite64(struct syscall_info* call) {
 
   enum syscallbuf_fd_classes cls = fd_class(fd);
   if (cls == FD_CLASS_TRACED) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   void* ptr = prep_syscall();
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, fd_write_blocks(fd))) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   long ret;
@@ -3905,14 +4035,14 @@ static long sys_pwrite64(struct syscall_info* call) {
     ret = untraced_syscall4(syscallno, fd, buf, count, offset);
   }
 
-  return commit_raw_syscall_with_retry(call, cls, syscallno, ptr, ret);
+  return commit_syscall_result_with_retry(call, cls, syscallno, ptr, ret);
 }
 #endif
 
 static long sys_writev(struct syscall_info* call) {
   if (force_traced_syscall_for_chaos_mode()) {
     /* Writing to a pipe or FIFO could unblock a higher priority task */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   int syscallno = SYS_writev;
@@ -3927,12 +4057,12 @@ static long sys_writev(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, fd_write_blocks(fd))) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall3(syscallno, fd, iov, iovcnt);
 
-  return commit_raw_syscall_with_retry(call, cls, syscallno, ptr, ret);
+  return commit_syscall_result_with_retry(call, cls, syscallno, ptr, ret);
 }
 
 static long sys_prctl(struct syscall_info* call) {
@@ -3944,7 +4074,7 @@ static long sys_prctl(struct syscall_info* call) {
   unsigned long arg5 = call->args[4];
 
   if (option != PR_SET_NAME) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   void* ptr = prep_syscall();
@@ -3953,11 +4083,11 @@ static long sys_prctl(struct syscall_info* call) {
   assert(syscallno == call->no);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_replay_assist_syscall5(syscallno, option, arg2, arg3, arg4, arg5);
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_set_robust_list(struct syscall_info* call) {
@@ -3970,12 +4100,12 @@ static long sys_set_robust_list(struct syscall_info* call) {
 
   /* Avoid len values we don't support via our buffering mechanism */
   if (len == 0 || len >= UINT32_MAX) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   void* ptr = prep_syscall();
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall2(syscallno, head, len);
@@ -3983,7 +4113,7 @@ static long sys_set_robust_list(struct syscall_info* call) {
     thread_locals->robust_list.head = head;
     thread_locals->robust_list.len = len;
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 #if defined(SYS_rseq)
@@ -3998,14 +4128,14 @@ static long sys_rseq(struct syscall_info* call) {
 
   if (flags || ((uintptr_t)rseq & 31) || rseq_len != sizeof(*rseq) ||
       thread_locals->rseq_called || globals.cpu_binding < 0) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   void* ptr = prep_syscall();
   /* Allow buffering only for the simplest case: setting up the
      initial rseq, all parameters OK and CPU binding in place. */
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   /* We don't actually need to make a syscall since rr is
@@ -4017,7 +4147,7 @@ static long sys_rseq(struct syscall_info* call) {
   thread_locals->rseq.sig = sig;
   /* We do need to commit a syscallbuf record to ensure that flushing
      happens with associated processing. */
-  return commit_raw_syscall(syscallno, ptr, 0);
+  return commit_syscall_result(call, syscallno, ptr, 0);
 }
 #endif
 
@@ -4029,7 +4159,7 @@ static long sys_ptrace(struct syscall_info* call) {
   void* data = (void*)call->args[3];
 
   if (request != PTRACE_PEEKDATA || !data) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   /* We try to emulate PTRACE_PEEKDATA using process_vm_readv. That might not
@@ -4052,7 +4182,7 @@ static long sys_ptrace(struct syscall_info* call) {
   ptr += sizeof(long);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   struct iovec local_iov = { data2, sizeof(long) };
@@ -4061,12 +4191,15 @@ static long sys_ptrace(struct syscall_info* call) {
   if (ret > 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(data, data2, ret);
   }
-  commit_raw_syscall(syscallno, ptr, ret);
+  if (!commit_raw_syscall(syscallno, ptr, ret)) {
+    return 0;
+  }
 
   if (ret != sizeof(long)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
-  return ret;
+  set_return_value(call, ret);
+  return 1;
 }
 
 static long sys_getrusage(struct syscall_info* call) {
@@ -4084,14 +4217,14 @@ static long sys_getrusage(struct syscall_info* call) {
     ptr += sizeof(struct rusage);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   ret = untraced_syscall2(syscallno, who, buf2);
   if (buf2 && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
     local_memcpy(buf, buf2, sizeof(*buf));
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_rt_sigprocmask(struct syscall_info* call) {
@@ -4103,7 +4236,7 @@ static long sys_rt_sigprocmask(struct syscall_info* call) {
 
   if (call->args[3] != sizeof(kernel_sigset_t)) {
     // Unusual sigset size. Bail.
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   void* ptr = prep_syscall();
@@ -4116,7 +4249,7 @@ static long sys_rt_sigprocmask(struct syscall_info* call) {
   ptr += sizeof(kernel_sigset_t);
 
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   if (set && (how == SIG_BLOCK || how == SIG_SETMASK)) {
@@ -4160,14 +4293,17 @@ static long sys_rt_sigprocmask(struct syscall_info* call) {
   }
   hdr->in_sigprocmask_critical_section = 0;
 
-  commit_raw_syscall(syscallno, ptr, ret);
+  if (!commit_raw_syscall(syscallno, ptr, ret)) {
+    return 0;
+  }
 
   if (ret == -EAGAIN) {
     // The rr supervisor emulated EAGAIN because there was a pending signal.
     // Retry using a traced syscall so the pending signal(s) can be delivered.
-    return traced_raw_syscall(call);
+    return 0;
   }
-  return ret;
+  set_return_value(call, ret);
+  return 1;
 }
 
 static long sys_sigaltstack(struct syscall_info* call) {
@@ -4186,7 +4322,7 @@ static long sys_sigaltstack(struct syscall_info* call) {
     ptr += sizeof(*old_ss2);
   }
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
   ret = untraced_syscall2(syscallno, ss, old_ss2);
   if (old_ss && ret >= 0 && !buffer_hdr()->failed_during_preparation) {
@@ -4194,7 +4330,7 @@ static long sys_sigaltstack(struct syscall_info* call) {
        our library. */
     *old_ss = *old_ss2;
   }
-  return commit_raw_syscall(syscallno, ptr, ret);
+  return commit_syscall_result(call, syscallno, ptr, ret);
 }
 
 static long sys_rrcall_rdtsc(struct syscall_info* call) {
@@ -4205,7 +4341,7 @@ static long sys_rrcall_rdtsc(struct syscall_info* call) {
   void* buf = ptr;
   ptr += 8;
   if (!start_commit_buffered_syscall(syscallno, ptr, WONT_BLOCK)) {
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   // Do an RDTSC without context-switching to rr. This is still a lot slower
@@ -4215,9 +4351,13 @@ static long sys_rrcall_rdtsc(struct syscall_info* call) {
   privileged_unrecorded_syscall5(SYS_prctl, PR_SET_TSC, PR_TSC_SIGSEGV, 0, 0, 0);
 
   local_memcpy(tsc, buf, sizeof(tsc));
+  if (!commit_raw_syscall(syscallno, ptr, tsc[0])) {
+    return 0;
+  }
   // Overwrite RDX (syscall arg 3) with our TSC value.
   call->args[2] = tsc[1];
-  return commit_raw_syscall(syscallno, ptr, tsc[0]);
+  set_return_value(call, tsc[0]);
+  return 1;
 #else
   (void)call;
   fatal("RDTSC not supported in this architecture");
@@ -4418,11 +4558,12 @@ case SYS_epoll_pwait:
       if (call->args[0] == RRCALL_CHECK_SYSCALLBUF_USED_OR_DISABLED &&
           call->args[1] == 0 && call->args[2] == 0 && call->args[3] == 0 &&
           call->args[4] == 0 && call->args[5] == 0) {
-        return 0;
+        set_return_value(call, 0);
+        return 1;
       }
       // fallthrough
     default:
-      return traced_raw_syscall(call);
+      return 0;
   }
 }
 
@@ -4447,7 +4588,7 @@ RR_HIDDEN long syscall_hook(struct syscall_info* call) {
 
   if (!thread_locals->buffer || buffer_hdr()->locked) {
     /* We may be reentering via a signal handler. Bail. */
-    return traced_raw_syscall(call);
+    return 0;
   }
 
   thread_locals->original_syscall_parameters = call;
@@ -4456,6 +4597,7 @@ RR_HIDDEN long syscall_hook(struct syscall_info* call) {
     do_delay();
   }
 
+  long callno = call->no;
   long result = syscall_hook_internal(call);
   if (buffer_hdr() && buffer_hdr()->notify_on_syscall_hook_exit) {
     // Sometimes a signal is delivered to interrupt an untraced syscall in
@@ -4496,10 +4638,12 @@ RR_HIDDEN long syscall_hook(struct syscall_info* call) {
     // syscall_hook_internal generates either a traced syscall or a syscallbuf
     // record that would be flushed by SYSCALLBUF_FLUSH, so that can't
     // happen.
-    result = _raw_syscall(SYS_rrcall_notify_syscall_hook_exit, call->args[0],
-                          call->args[1], call->args[2], call->args[3],
-                          call->args[4], call->args[5],
-                          RR_PAGE_SYSCALL_PRIVILEGED_TRACED, result, call->no);
+    set_return_value(call,
+                     _raw_syscall(SYS_rrcall_notify_syscall_hook_exit,
+                                  call->args[0], call->args[1], call->args[2],
+                                  call->args[3], call->args[4], call->args[5],
+                                  RR_PAGE_SYSCALL_PRIVILEGED_TRACED,
+                                  get_return_value(call), callno));
   }
   // Do work that can only be safely done after syscallbuf can be flushed
   if (thread_locals->notify_control_msg) {
