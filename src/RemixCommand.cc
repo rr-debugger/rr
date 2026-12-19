@@ -50,6 +50,8 @@ RemixCommand RemixCommand::singleton(
     " --force-emulate-amd        force AMD emulation on (on Intel)\n"
     " --force-emulate-no-lzcnt-tzcnt force pretending that LZCNT/TZCNT are not present\n"
     "                            on the machine the trace was recorded on\n"
+    " --force-emulate-sse4a      emulate SSE4a instructions even if this CPU\n"
+    "                            has them or the trace's CPU didn't\n"
     "  -g, --goto=<EVENT-NUM>    start remix before EVENT-NUM\n"
     "  -i, --init-cookie=<N>     pass N to remix_init\n"
     "  -q, --no-redirect-output  don't replay writes to stdout/stderr\n"
@@ -106,7 +108,8 @@ static bool parse_remix_arg(std::vector<std::string>& args, RemixFlags& flags) {
                                         { 1, "force-emulate-no-lzcnt-tzcnt", NO_PARAMETER },
                                         { 2, "force-emulate-xsave-region-layout-difference", NO_PARAMETER },
                                         { 3, "export-checkpoints", HAS_PARAMETER },
-                                        { 4, "import-checkpoint", HAS_PARAMETER }
+                                        { 4, "import-checkpoint", HAS_PARAMETER },
+                                        { 5, "force-emulate-sse4a", NO_PARAMETER }
   };
   ParsedOption opt;
   if (!Command::parse_option(args, options, &opt)) {
@@ -170,6 +173,9 @@ static bool parse_remix_arg(std::vector<std::string>& args, RemixFlags& flags) {
       break;
     case 4:
       flags.import_checkpoint_socket = opt.value;
+      break;
+    case 5:
+      flags.test_options.force_emulate_sse4a = true;
       break;
     default:
       DEBUG_ASSERT(0 && "Unknown option");
