@@ -262,6 +262,27 @@ impl Drop for Sessions {
                 }
             }
         }
+        if thread::panicking() {
+            self.dump_logs();
+        }
+    }
+}
+
+impl Sessions {
+    /// Print each session's transcript, rr stderr and gdb MI log, to diagnose
+    /// a failure. Called after stopping the sessions, so the logs are complete.
+    fn dump_logs(&self) {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            for name in ["transcript.txt", "rr-stderr.txt", "gdb-mi.log"] {
+                let path = e.path().join(name);
+                if let Ok(text) = fs::read_to_string(&path) {
+                    eprintln!("===== {} =====\n{text}", path.display());
+                }
+            }
+        }
     }
 }
 
