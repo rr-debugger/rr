@@ -77,6 +77,7 @@ GdbServer::GdbServer(std::unique_ptr<GdbServerConnection>& connection,
       stop_replaying_to_target(nullptr),
       interrupt_pending(false),
       exit_sigkill_pending(false),
+      debugger_unwinds_patch_stubs(false),
       timeline_(timeline),
       emergency_debug_session(timeline ? nullptr : &t->session()),
       file_scope_pid(0) {
@@ -303,11 +304,17 @@ void GdbServer::maybe_intercept_mem_request(Task* target, const GdbRequest& req,
    * address and sets a breakpoint there, potentially corrupting program data.
    * gdb sometimes reads a whole block of memory around the stack pointer so
    * handle cases where the top-of-stack word is contained in a larger range.
+   *
+   * Don't do this if the debugger uses rr-patch-stub and the trace describes
+   * the stub. That debugger doesn't guess, and it needs the real word: in a
+   * patched leaf function, that's the function's return address.
    */
   size_t size = word_size(target->arch());
   if (target->regs().sp().as_int() >= req.mem_.addr &&
       target->regs().sp().as_int() + size <= req.mem_.addr + result->size() &&
-      is_in_patch_stubs(target, target->ip())) {
+      is_in_patch_stubs(target, target->ip()) &&
+      !(debugger_unwinds_patch_stubs &&
+        target->vm()->patch_stub_containing(target->ip().to_data_ptr<void>()))) {
     memset(result->data() + target->regs().sp().as_int() - req.mem_.addr, 0,
            size);
   }
