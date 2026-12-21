@@ -9,6 +9,7 @@
 
 #include "preload/preload_interface.h"
 
+#include "Event.h"
 #include "remote_code_ptr.h"
 #include "remote_ptr.h"
 
@@ -159,6 +160,17 @@ public:
    * Addresses/lengths of syscallbuf stubs.
    */
   std::map<remote_ptr<uint8_t>, patched_syscall> syscallbuf_stubs;
+
+  /**
+   * If the last successful patch created an extended jump patch, move its
+   * description into |ev|, the event that records the patch.
+   */
+  void take_new_stub(PatchSyscallEvent& ev) {
+    ev.stub = new_stub;
+    new_stub = PatchStub();
+  }
+  // Set by the last successful patch, until take_new_stub().
+  PatchStub new_stub;
 
 private:
   void patch_dl_runtime_resolve(RecordTask* t, ElfReader& reader,

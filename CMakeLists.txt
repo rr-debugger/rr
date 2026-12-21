@@ -528,10 +528,58 @@ else()
 endif()
 set(PRELOAD_SOURCE_FILES
   ${PRELOAD_FILES}
+  extended_jump_template.S
   preload_interface.h
   rrcalls.h
   syscallbuf.h
 )
+
+# Build an ELF object from extended_jump_template.S and set ${var} to its path.
+function(add_extended_jump_object var target flags definitions)
+  set(dir "${CMAKE_CURRENT_BINARY_DIR}/extended_jump_objects")
+  set(script "${PROJECT_SOURCE_DIR}/src/preload/extended_jump_template.ld")
+  add_executable(${target} src/preload/extended_jump_template.S)
+  set_target_properties(${target} PROPERTIES
+    COMPILE_FLAGS "${flags}"
+    COMPILE_DEFINITIONS "${definitions}"
+    LINK_FLAGS "${flags} -static -nostdlib -fno-lto -Wl,-T,'${script}' -Wl,-n -Wl,-e,0 -Wl,-z,noexecstack -Wl,--build-id=none ${LINKER_FLAGS}"
+    LINK_DEPENDS "${script}"
+    LINKER_LANGUAGE C
+    RUNTIME_OUTPUT_DIRECTORY "${dir}")
+  set(${var} "${dir}/${target}" PARENT_SCOPE)
+endfunction()
+
+# Build the objects that syscall_hook.S includes for the preload library
+# ${library}, which compiles it as ${file}.
+function(add_extended_jump_objects library file suffix flags)
+  set(names SYSCALL)
+  if(x86ish)
+    list(APPEND names TRAP)
+    set(TRAP_definitions TRAPPING_INSTRUCTION)
+    if(rr_64BIT AND NOT flags)
+      list(APPEND names SYSCALL_RET SYSCALL_POP_RET)
+      set(SYSCALL_RET_definitions POPPED_STACK=8)
+      set(SYSCALL_POP_RET_definitions POPPED_STACK=24)
+    endif()
+  else()
+    list(APPEND names SYSCALL_SIGNAL_FRAME)
+    set(SYSCALL_SIGNAL_FRAME_definitions SIGNAL_FRAME)
+  endif()
+  set(definitions)
+  set(objects)
+  foreach(name ${names})
+    string(TOLOWER "extended_jump_${name}${suffix}" target)
+    add_extended_jump_object(object ${target} "${flags}"
+                             "${${name}_definitions}")
+    list(APPEND definitions "EXTENDED_JUMP_${name}_OBJECT=\"${object}\"")
+    list(APPEND objects "${object}")
+    add_dependencies(${library} ${target})
+  endforeach()
+  set_source_files_properties("${file}" PROPERTIES
+    COMPILE_DEFINITIONS "${definitions}"
+    OBJECT_DEPENDS "${objects}")
+endfunction()
+
 add_library(rrpreload)
 foreach(file ${PRELOAD_FILES})
   target_sources(rrpreload PUBLIC "${PROJECT_SOURCE_DIR}/src/preload/${file}")
@@ -540,6 +588,15 @@ foreach(file ${PRELOAD_FILES})
 endforeach(file)
 set_target_properties(rrpreload PROPERTIES LINK_FLAGS "${PRELOAD_LINK_FLAGS} ${LINKER_FLAGS}")
 set_target_properties(rrpreload PROPERTIES INSTALL_RPATH "\$ORIGIN")
+if(has_syscallbuf)
+  add_extended_jump_objects(rrpreload
+    "${PROJECT_SOURCE_DIR}/src/preload/syscall_hook.S" "" "")
+endif()
+# See __jit_debug_descriptor in syscallbuf.c.
+set(PRELOAD_GLOBALIZE_JIT_SYMBOLS "${CMAKE_OBJCOPY}" --globalize-symbol=__jit_debug_descriptor
+    --globalize-symbol=__jit_debug_register_code)
+add_custom_command(TARGET rrpreload POST_BUILD
+                   COMMAND ${PRELOAD_GLOBALIZE_JIT_SYMBOLS} $<TARGET_FILE:rrpreload>)
 
 if(RTLD_AUDIT)
   set(AUDIT_FILES
@@ -642,6 +699,7 @@ set(RR_SOURCES
   src/GdbInitCommand.cc
   src/GdbServer.cc
   src/HasTaskSet.cc
+  src/JitPatchStubs.cc
   src/HelpCommand.cc
   src/ExportImportCheckpoints.cc
   src/kernel_abi.cc
@@ -955,6 +1013,10 @@ if(rr_32BIT AND rr_64BIT)
 
   set_target_properties(rrpreload_32 PROPERTIES LINK_FLAGS "-m32 ${PRELOAD_LINK_FLAGS} ${LINKER_FLAGS}")
   set_target_properties(rrpreload_32 PROPERTIES INSTALL_RPATH "\$ORIGIN")
+  add_extended_jump_objects(rrpreload_32
+    "${CMAKE_CURRENT_BINARY_DIR}/32/preload/syscall_hook.S" _32 -m32)
+  add_custom_command(TARGET rrpreload_32 POST_BUILD
+                     COMMAND ${PRELOAD_GLOBALIZE_JIT_SYMBOLS} $<TARGET_FILE:rrpreload_32>)
   target_link_libraries(rrpreload_32
     ${CMAKE_DL_LIBS}
   )
@@ -1750,7 +1812,11 @@ set(TESTS_WITH_PROGRAM
   exit_group
   exit_race
   exit_status
+  extended_jump_patch_program_jit
+  extended_jump_patch_stepi
   x86/explicit_checkpoints
+  x86/extended_jump_patch_other_task
+  x86/extended_jump_patch_ret
   fd_limit
   fork_stress
   fork_syscalls
