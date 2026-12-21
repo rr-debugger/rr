@@ -630,6 +630,7 @@ set(RR_SOURCES
   src/Event.cc
   src/ExtraRegisters.cc
   src/fast_forward.cc
+  src/gather_scatter.cc
   src/FdTable.cc
   src/FileMonitor.cc
   src/FileNameCommand.cc
@@ -1098,6 +1099,8 @@ set(BASIC_TESTS
   alsa_ioctl
   x86/arch_prctl_x86
   x86/arch_prctl_xstate
+  x86/avx512_scatter_gather_async_signal
+  x86/scatter_gather_unreplayed_faults
   async_segv_ignored
   async_signal_jit
   at_threadexit
@@ -1855,6 +1858,7 @@ set(TESTS_WITH_PROGRAM
   x86/string_instructions_async_signals
   x86/string_instructions_async_signals_shared
   x86/string_instructions_multiwatch
+  x86/gather_watch
   x86/string_instructions_replay
   x86/string_instructions_singlestep_fastforward
   x86/string_instruction_switch
