@@ -593,6 +593,17 @@ fn rr_death_is_reported() {
 }
 
 #[test]
+fn gdb_exit_status_is_reported() {
+    let s = Sessions::new("gdb_exit");
+    s.run(&["start", BIND_ANY, trace()]).expect(0, &[]);
+    let pids = s.pids("default");
+    s.run(&["cmd", "quit 7"])
+        .expect(3, &["gdb exited with status 7"]);
+    s.run(&["stop"]).expect(0, &[]);
+    s.assert_gone(&pids);
+}
+
+#[test]
 fn idle_session_exits() {
     let s = Sessions::new("idle");
     s.run(&["start", "--idle", "1", BIND_ANY, trace()]).expect(0, &[]);

@@ -6,9 +6,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::thread;
@@ -394,6 +394,7 @@ struct State {
     stops: u64,    // count of *stopped records
     prompts: u64,
     exited: bool,
+    exit_status: Option<ExitStatus>, // gdb's, if reaped by the time it closed stdout
     next_token: u64,
     inflight: Option<Inflight>,
     busy: Option<Busy>,
@@ -624,6 +625,7 @@ impl Session {
             stops: 0,
             prompts: 0,
             exited: false,
+            exit_status: None,
             next_token: 1,
             inflight: None,
             busy: Some(Busy {
@@ -672,8 +674,27 @@ impl Session {
             drop(g);
             self.cv.notify_all();
         }
-        self.lock().exited = true;
+        let status = self.reap_gdb(Duration::from_secs(5));
+        let mut g = self.lock();
+        g.exited = true;
+        g.exit_status = status;
+        drop(g);
         self.cv.notify_all();
+    }
+
+    /// Wait up to `timeout` for gdb to exit, without holding the child lock
+    /// for long, so `shutdown` can still poll it.
+    fn reap_gdb(&self, timeout: Duration) -> Option<ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(Some(status)) = self.child.lock().unwrap().try_wait() {
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn wait_inflight<'a>(&self, g: Guard<'a>, deadline: Instant) -> (Guard<'a>, bool) {
@@ -711,7 +732,15 @@ impl Session {
     fn finish<'a>(&self, mut g: Guard<'a>) -> (Guard<'a>, Status) {
         let f = g.inflight.take();
         if g.exited {
-            g.note("gdb exited");
+            let msg = match g.exit_status {
+                Some(s) => match (s.code(), s.signal()) {
+                    (Some(code), _) => format!("gdb exited with status {code}"),
+                    (_, Some(sig)) => format!("gdb exited on signal {sig}"),
+                    _ => format!("gdb exited ({s})"),
+                },
+                None => "gdb exited".to_string(),
+            };
+            g.note(&msg);
             return (g, Status::Exited);
         }
         let Some(f) = f else { return (g, Status::Ok) };
@@ -951,13 +980,7 @@ impl Session {
                 g.send("-gdb-exit");
             }
         }
-        let deadline = now_plus(10.0);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = self.child.lock().unwrap().try_wait() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
+        self.reap_gdb(Duration::from_secs(10));
         if let Some(pgid) = Pid::from_raw(self.gdb_pid) {
             let _ = rustix::process::kill_process_group(pgid, Signal::KILL);
         }
