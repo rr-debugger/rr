@@ -756,6 +756,17 @@ public:
 
   void at_preload_init(Task* t);
 
+  /**
+   * Replay calls this for each extended jump patch that the trace describes,
+   * when it replays the event that created the patch.
+   */
+  void add_patch_stub(const PatchStub& stub) { patch_stubs_[stub.start] = stub; }
+  /**
+   * Returns the extended jump patch that contains |addr|, or null if there is
+   * none or it has been unmapped. Always null during recording.
+   */
+  const PatchStub* patch_stub_containing(remote_ptr<void> addr);
+
   /* The address of the syscall instruction from which traced syscalls made by
    * the syscallbuf will originate. */
   remote_code_ptr traced_syscall_ip() const { return traced_syscall_ip_; }
@@ -1307,6 +1318,9 @@ private:
   remote_ptr<void> vdso_start_addr;
   // The monkeypatcher that's handling this address space.
   std::unique_ptr<Monkeypatcher> monkeypatch_state;
+  // The extended jump patches added by add_patch_stub(), by start address.
+  // Some of them may have been unmapped since.
+  std::map<remote_ptr<uint8_t>, PatchStub> patch_stubs_;
   // The watchpoints set for tasks in this VM.  Watchpoints are
   // programmed per Task, but we track them per address space on
   // behalf of debuggers that assume that model.

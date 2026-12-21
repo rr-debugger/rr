@@ -2166,6 +2166,10 @@ void RecordTask::record_event(Event ev, FlushSyscallbuf flush,
   if (flush == FLUSH_SYSCALLBUF) {
     maybe_flush_syscallbuf();
   }
+  if (ev.type() == EV_PATCH_SYSCALL) {
+    // Debuggers need this to unwind out of the extended jump patch.
+    vm()->monkeypatcher().take_new_stub(ev.PatchSyscall());
+  }
 
   FrameTime current_time = trace_writer().time();
   if (should_dump_memory(ev, current_time)) {

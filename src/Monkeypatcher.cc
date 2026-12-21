@@ -138,14 +138,6 @@ template <typename Arch> static void setup_audit_library_path(RecordTask* t) {
   }
 }
 
-void Monkeypatcher::init_dynamic_syscall_patching(
-    RecordTask* t, int syscall_patch_hook_count,
-    remote_ptr<struct syscall_patch_hook> syscall_patch_hooks) {
-  if (syscall_patch_hook_count && syscall_hooks.empty()) {
-    syscall_hooks = t->read_mem(syscall_patch_hooks, syscall_patch_hook_count);
-  }
-}
-
 template <typename Arch>
 static bool patch_syscall_with_hook_arch(Monkeypatcher& patcher, RecordTask* t,
                                          const syscall_patch_hook& hook,
@@ -323,21 +315,21 @@ static remote_ptr<uint8_t> allocate_extended_jump_x86ish(
 }
 
 /**
- * Encode the standard movz|movk sequence for moving constant `v` into register `reg`
+ * Encode the movz|movk sequence for moving the address `v` into register `reg`.
+ * User space addresses have at most 48 bits. This always emits 3 instructions,
+ * because the extended jump patch must have the same layout as its template in
+ * the preload library.
  */
 static void encode_immediate_aarch64(std::vector<uint32_t> &buff,
                                      uint8_t reg, uint64_t v)
 {
   DEBUG_ASSERT(reg < 31);
+  DEBUG_ASSERT(!(v >> 48));
   const uint32_t movz_inst = 0xd2800000;
   const uint32_t movk_inst = 0xf2800000;
   uint32_t mov_inst = movz_inst;
-  for (int lsl = 3; lsl >= 0; lsl--) {
+  for (int lsl = 2; lsl >= 0; lsl--) {
     uint32_t bits = (v >> (lsl * 16)) & 0xffff;
-    if (bits == 0 && !(lsl == 0 && mov_inst == movz_inst)) {
-      // Skip zero bits unless it's the only instruction, i.e. v == 0
-      continue;
-    }
     // movz|movk x[reg], #bits, LSL #lsl
     buff.push_back(mov_inst | (uint32_t(lsl) << 21) | (bits << 5) | reg);
     mov_inst = movk_inst;
@@ -351,10 +343,9 @@ static void encode_immediate_aarch64(std::vector<uint32_t> &buff,
  *    b.hi    .Lnosys
  *    movk    x8, preload_thread_locals >> 16, lsl 16
  *    stp     x15, x30, [x8, stub_scratch_2 - preload_thread_locals]
- *    movz    x30, #:abs_g3:_syscall_hook_trampoline
- *    movk    x30, #:abs_g2_nc:_syscall_hook_trampoline
+ *    movz    x30, #:abs_g2:_syscall_hook_trampoline
  *    movk    x30, #:abs_g1_nc:_syscall_hook_trampoline
- *    movk    x30, #:abs_g0_nc:_syscall_hook_trampoline // Might be shorter depending on the address
+ *    movk    x30, #:abs_g0_nc:_syscall_hook_trampoline
  *    blr     x30
  *    ldp     x15, x30, [x15]
 .Lreturn:
@@ -364,6 +355,8 @@ static void encode_immediate_aarch64(std::vector<uint32_t> &buff,
  *    // mov     x0, -ENOSYS
  *    b       .Lreturn
  *    .long <syscall return address>
+ *
+ * This must match _syscall_extended_jump_template in syscall_hook.S.
  *
  * And return the instruction index of `.Lreturn`.
  * The branch instruction following that label will not be encoded
@@ -568,6 +561,9 @@ static bool patch_syscall_with_hook_x86ish(Monkeypatcher& patcher,
     return false;
   }
 
+  PatchStub stub;
+  stub.start = extended_jump_start;
+  stub.return_addr = return_addr;
   if (fake_syscall_number) {
     uint8_t stub_patch[FakeSyscallExtendedJumpPatch::size];
     substitute_extended_jump<FakeSyscallExtendedJumpPatch>(stub_patch,
@@ -578,6 +574,8 @@ static bool patch_syscall_with_hook_x86ish(Monkeypatcher& patcher,
     write_and_record_bytes(t, extended_jump_start, stub_patch);
 
     patcher.syscallbuf_stubs[extended_jump_start] = { &hook, FakeSyscallExtendedJumpPatch::size };
+    stub.size = FakeSyscallExtendedJumpPatch::size;
+    stub.template_addr = patcher.trap_extended_jump_template;
   } else {
     uint8_t stub_patch[ExtendedJumpPatch::size];
     substitute_extended_jump<ExtendedJumpPatch>(stub_patch,
@@ -588,6 +586,8 @@ static bool patch_syscall_with_hook_x86ish(Monkeypatcher& patcher,
     write_and_record_bytes(t, extended_jump_start, stub_patch);
 
     patcher.syscallbuf_stubs[extended_jump_start] = { &hook, ExtendedJumpPatch::size };
+    stub.size = ExtendedJumpPatch::size;
+    stub.template_addr = patcher.syscall_extended_jump_template;
   }
 
   intptr_t jump_offset = extended_jump_start - jump_patch_end;
@@ -617,6 +617,8 @@ static bool patch_syscall_with_hook_x86ish(Monkeypatcher& patcher,
   write_and_record_bytes(t, jump_patch_start, jump_patch.size(), jump_patch.data(), &ok);
   if (!ok) {
     LOG(warn) << "Couldn't write patch; errno=" << errno;
+  } else {
+    patcher.new_stub = stub;
   }
   return ok;
 }
@@ -709,6 +711,13 @@ bool patch_syscall_with_hook_arch<ARM64Arch>(Monkeypatcher& patcher,
   write_and_record_bytes(t, svc_ip, 4, &b_inst, &ok);
   if (!ok) {
     LOG(warn) << "Couldn't write patch; errno=" << errno;
+  } else {
+    PatchStub stub;
+    stub.start = extended_jump_start;
+    stub.size = total_patch_size;
+    stub.return_addr = svc_ip + 4;
+    stub.template_addr = patcher.syscall_extended_jump_template;
+    patcher.new_stub = stub;
   }
   return ok;
 }
@@ -719,6 +728,8 @@ static bool patch_syscall_with_hook(Monkeypatcher& patcher, RecordTask* t,
                                     remote_code_ptr ip_of_instruction,
                                     size_t instruction_length,
                                     uint32_t fake_syscall_number) {
+  // Drop the description of an earlier patch that no event took.
+  patcher.new_stub = PatchStub();
   RR_ARCH_FUNCTION(patch_syscall_with_hook_arch, t->arch(), patcher, t, hook,
                    ip_of_instruction, instruction_length, fake_syscall_number);
 }
@@ -1488,7 +1499,9 @@ void patch_at_preload_init_arch<X86Arch>(RecordTask* t,
   }
 
   patcher.init_dynamic_syscall_patching(t, params.syscall_patch_hook_count,
-                                        params.syscall_patch_hooks);
+                                        params.syscall_patch_hooks,
+                                        params.syscall_extended_jump_template.rptr().as_int(),
+                                        params.trap_extended_jump_template.rptr().as_int());
 }
 
 template <>
@@ -1539,7 +1552,9 @@ void patch_at_preload_init_arch<X64Arch>(RecordTask* t,
   }
 
   patcher.init_dynamic_syscall_patching(t, params.syscall_patch_hook_count,
-                                        params.syscall_patch_hooks);
+                                        params.syscall_patch_hooks,
+                                        params.syscall_extended_jump_template.rptr().as_int(),
+                                        params.trap_extended_jump_template.rptr().as_int());
 }
 
 template <>
@@ -1552,7 +1567,9 @@ void patch_at_preload_init_arch<ARM64Arch>(RecordTask* t,
   }
 
   patcher.init_dynamic_syscall_patching(t, params.syscall_patch_hook_count,
-                                        params.syscall_patch_hooks);
+                                        params.syscall_patch_hooks,
+                                        params.syscall_extended_jump_template.rptr().as_int(),
+                                        params.trap_extended_jump_template.rptr().as_int());
 }
 
 void Monkeypatcher::patch_after_exec(RecordTask* t) {
@@ -1564,6 +1581,67 @@ void Monkeypatcher::patch_after_exec(RecordTask* t) {
   }
 
   RR_ARCH_FUNCTION(patch_after_exec_arch, t->arch(), t, *this);
+}
+
+template <typename Arch>
+static bool templates_match(const vector<uint8_t>& syscall_template,
+                            const vector<uint8_t>& trap_template);
+
+template <>
+bool templates_match<X86Arch>(const vector<uint8_t>& syscall_template,
+                              const vector<uint8_t>& trap_template) {
+  uint32_t field;
+  return X86SyscallStubExtendedJump::match(syscall_template.data(), &field,
+                                           &field) &&
+         X86TrapInstructionStubExtendedJump::match(trap_template.data(), &field,
+                                                   &field, &field);
+}
+
+template <>
+bool templates_match<X64Arch>(const vector<uint8_t>& syscall_template,
+                              const vector<uint8_t>& trap_template) {
+  uint32_t field;
+  uint64_t field64;
+  return X64SyscallStubExtendedJump::match(syscall_template.data(), &field,
+                                           &field, &field64) &&
+         X64TrapInstructionStubExtendedJump::match(
+             trap_template.data(), &field, &field, &field, &field64);
+}
+
+template <>
+bool templates_match<ARM64Arch>(const vector<uint8_t>& syscall_template,
+                                const vector<uint8_t>&) {
+  std::vector<uint32_t> insts;
+  uint32_t ret_idx = encode_extended_jump_aarch64(insts, 0, 0);
+  insts[ret_idx] = 0x14000000; // b .
+  return !memcmp(syscall_template.data(), insts.data(),
+                 insts.size() * sizeof(insts[0]));
+}
+
+void Monkeypatcher::init_dynamic_syscall_patching(
+    RecordTask* t, int syscall_patch_hook_count,
+    remote_ptr<struct syscall_patch_hook> syscall_patch_hooks,
+    remote_ptr<uint8_t> syscall_template, remote_ptr<uint8_t> trap_template) {
+  if (syscall_patch_hook_count && syscall_hooks.empty()) {
+    syscall_hooks = t->read_mem(syscall_patch_hooks, syscall_patch_hook_count);
+  }
+
+  syscall_extended_jump_template = syscall_template;
+  trap_extended_jump_template = trap_template;
+  // This is at least as big as any template. The templates are in the middle
+  // of the preload library's code, so there is always more code after them.
+  static const size_t max_template_size = 128;
+  auto syscall_bytes = t->read_mem(syscall_template, max_template_size);
+  vector<uint8_t> trap_bytes;
+  if (trap_template) {
+    trap_bytes = t->read_mem(trap_template, max_template_size);
+  }
+  // Otherwise debuggers would use the wrong CFI.
+  auto match = [&]() -> bool {
+    RR_ARCH_FUNCTION(templates_match, t->arch(), syscall_bytes, trap_bytes);
+  };
+  ASSERT(t, match()) << "The preload library's extended jump templates don't "
+                        "match rr's extended jump patches";
 }
 
 void Monkeypatcher::patch_at_preload_init(RecordTask* t) {

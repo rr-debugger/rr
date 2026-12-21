@@ -918,6 +918,20 @@ template <typename Arch> void AddressSpace::at_preload_init_arch(Task* t) {
   }
 }
 
+const PatchStub* AddressSpace::patch_stub_containing(remote_ptr<void> addr) {
+  auto it = patch_stubs_.upper_bound(addr.cast<uint8_t>());
+  if (it == patch_stubs_.begin()) {
+    return nullptr;
+  }
+  --it;
+  const PatchStub& stub = it->second;
+  if (addr >= stub.start + stub.size || !has_mapping(addr) ||
+      !(mapping_flags_of(addr) & Mapping::IS_PATCH_STUBS)) {
+    return nullptr;
+  }
+  return &stub;
+}
+
 void AddressSpace::at_preload_init(Task* t) {
   RR_ARCH_FUNCTION(at_preload_init_arch, t->arch(), t);
 }
@@ -2025,6 +2039,7 @@ AddressSpace::AddressSpace(Session* session, const AddressSpace& o,
       monkeypatch_state(o.monkeypatch_state
                             ? new Monkeypatcher(*o.monkeypatch_state)
                             : nullptr),
+      patch_stubs_(o.patch_stubs_),
       traced_syscall_ip_(o.traced_syscall_ip_),
       privileged_traced_syscall_ip_(o.privileged_traced_syscall_ip_),
       syscallbuf_enabled_(o.syscallbuf_enabled_),
