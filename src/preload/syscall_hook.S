@@ -55,6 +55,32 @@
                     (0x70 + base), /* DW_OP_breg0 + base */                     \
                     lebs
 
+#define CFA_AT_ADDR32(addr)                                     \
+        .cfi_escape 0x0f, /* DW_CFA_def_cfa_expression */       \
+                    0x06, /* 6 byte expression follows */       \
+                    DW_OP_CONST4U(addr),                        \
+                    0x06 /* DW_OP_deref */
+
+/**
+ * Templates of the extended jump patches that Monkeypatcher.cc creates. They
+ * are never executed. They are here so that this library contains CFI for the
+ * extended jump patches, which rr's gdb scripts use to unwind out of them. rr
+ * checks that the templates match the code that it generates.
+ *
+ * The CFI describes the patched code as the caller. It doesn't give the return
+ * address, which is different for each extended jump patch.
+ */
+#define EXTENDED_JUMP_TEMPLATE_START(name) \
+        .global name;                      \
+        .hidden name;                      \
+        .type name, @function;             \
+name:                                      \
+        .cfi_startproc
+
+#define EXTENDED_JUMP_TEMPLATE_END(name) \
+        .cfi_endproc;                    \
+        .size name, .-name
+
 #if defined(__i386__)
 .text
 .set syscallbuf_stub_alt_stack, preload_thread_locals
@@ -210,6 +236,44 @@ SYSCALLHOOK_END(_syscall_hook_trampoline_3d_01_f0_ff_ff)
 SYSCALLHOOK_START(_syscall_hook_trampoline_90_90_90)
         call _syscall_hook_trampoline
 SYSCALLHOOK_END(_syscall_hook_trampoline_90_90_90)
+
+/* This code must match X86SyscallStubExtendedJump and
+   X86TrapInstructionStubExtendedJump in assembly_templates.py. */
+#define EXTENDED_JUMP_TEMPLATE(name, set_syscall_number...)             \
+EXTENDED_JUMP_TEMPLATE_START(name);                                     \
+        .cfi_undefined %eip;                                            \
+        .cfi_def_cfa %esp, 0;                                           \
+        movl %esp, (stub_scratch_1);                                    \
+        movl $(saved_flags + 2), %esp;                                  \
+        CFA_AT_ADDR32(stub_scratch_1);                                  \
+        pushfw;                                                         \
+        movl (stub_scratch_1), %esp;                                    \
+        .cfi_def_cfa %esp, 0;                                           \
+        incl (alt_stack_nesting_level);                                 \
+        /* cmpl $1, (alt_stack_nesting_level) with a SIB byte */        \
+        .byte 0x83, 0x3c, 0x25;                                         \
+        .long alt_stack_nesting_level;                                  \
+        .byte 1;                                                        \
+        jne 1f;                                                         \
+        movl (syscallbuf_stub_alt_stack), %esp;                         \
+1:                                                                      \
+        CFA_AT_ADDR32(stub_scratch_1);                                  \
+        pushl (stub_scratch_1);                                         \
+        CFA_AT_ESP_OFFSET(0);                                           \
+        .byte 0x68; .long 0; /* pushl $return_addr */                   \
+        CFA_AT_ESP_OFFSET(4);                                           \
+        set_syscall_number;                                             \
+        .byte 0xe9; .long 0; /* jmp trampoline */                       \
+EXTENDED_JUMP_TEMPLATE_END(name)
+
+#define CFA_AT_ESP_OFFSET(offset)                               \
+        .cfi_escape 0x0f, /* DW_CFA_def_cfa_expression */       \
+                    0x03, /* 3 byte expression follows */       \
+                    0x74, offset, /* DW_OP_breg4, offset */     \
+                    0x06 /* DW_OP_deref */
+
+EXTENDED_JUMP_TEMPLATE(_syscall_extended_jump_template)
+EXTENDED_JUMP_TEMPLATE(_trap_extended_jump_template, movl $0, %eax)
 
 /* Declare gcc get_pc thunks here so they're in a known region of code */
 
@@ -683,6 +747,43 @@ SYSCALLHOOK_START(_syscall_hook_trampoline_nops)
         callq __morestack
 SYSCALLHOOK_END(_syscall_hook_trampoline_nops)
 
+/* This code must match X64SyscallStubExtendedJump and
+   X64TrapInstructionStubExtendedJump in assembly_templates.py. */
+#define EXTENDED_JUMP_TEMPLATE(name, set_syscall_number...)             \
+EXTENDED_JUMP_TEMPLATE_START(name);                                     \
+        .cfi_undefined %rip;                                            \
+        .cfi_def_cfa %rsp, 0;                                           \
+        movq %rsp, (stub_scratch_1);                                    \
+        movl $(saved_flags + 2), %esp;                                  \
+        CFA_AT_ADDR32(stub_scratch_1);                                  \
+        pushfw;                                                         \
+        movq (stub_scratch_1), %rsp;                                    \
+        .cfi_def_cfa %rsp, 0;                                           \
+        incl (alt_stack_nesting_level);                                 \
+        cmpl $1, (alt_stack_nesting_level);                             \
+        jne 1f;                                                         \
+        movq (preload_thread_locals), %rsp; /* alternate stack */       \
+        CFA_AT_ADDR32(stub_scratch_1);                                  \
+        jmp 2f;                                                         \
+1:                                                                      \
+        .cfi_def_cfa %rsp, 0;                                           \
+        subq $256, %rsp;                                                \
+2:                                                                      \
+        CFA_AT_ADDR32(stub_scratch_1);                                  \
+        pushq (stub_scratch_1);                                         \
+        CFA_AT_RSP_OFFSET(0)                                            \
+        pushq %rax;                                                     \
+        CFA_AT_RSP_OFFSET(8)                                            \
+        movl $0, (%rsp);  /* return_addr_lo */                          \
+        movl $0, 4(%rsp); /* return_addr_hi */                          \
+        set_syscall_number;                                             \
+        jmp *0(%rip);                                                   \
+        .quad 0;          /* jump_target */                             \
+EXTENDED_JUMP_TEMPLATE_END(name)
+
+EXTENDED_JUMP_TEMPLATE(_syscall_extended_jump_template)
+EXTENDED_JUMP_TEMPLATE(_trap_extended_jump_template, movl $0, %eax)
+
 #elif defined(__aarch64__)
         .text
 
@@ -889,6 +990,22 @@ _syscall_hook_trampoline:
  * The old values of x15 and x30 are saved to [x8], which is the syscall number
  * with an offset to land in the stub_scratch_2 area.
  */
+// x8 = x8 - preload_thread_locals
+// The last byte of the signed number LEB128 contains the top 4 bits
+// from the 32bit negative number (obtained using the shifted 0xF mask)
+// and 3 bits of leading ones above it (the `or`ing of the `0x70`).
+// The top bit of the byte is 0 signaling the end of the LEB128 encoding.
+#define X8_IS_X8_MINUS_PRELOAD_THREAD_LOCALS                                    \
+        .cfi_escape     0x16, /* DW_CFA_val_expression */                       \
+                        0x08, /* x8 */                                          \
+                        0x06, /* length 6 */                                    \
+                        0x78, /* DW_OP_breg8 */                                 \
+                        ((-preload_thread_locals) & 0x7F) | 0x80,               \
+                        ((-preload_thread_locals) & (0x7F << 7)) >> 7 | 0x80,   \
+                        ((-preload_thread_locals) & (0x7F << 14)) >> 14 | 0x80, \
+                        ((-preload_thread_locals) & (0x7F << 21)) >> 21 | 0x80, \
+                        ((-preload_thread_locals) & ( 0xF << 28)) >> 28 | 0x70
+
         .globl _syscall_hook_trampoline_raw
         .hidden _syscall_hook_trampoline_raw
         .type _syscall_hook_trampoline_raw, @function
@@ -909,20 +1026,7 @@ _syscall_hook_trampoline_raw:
                           (stub_scratch_2 - preload_thread_locals) | 0x80, 0)
         REG_AT_REG_OFFSET(0x1e /* x30 */, 8,
                           (stub_scratch_2 - preload_thread_locals + 8) | 0x80, 0)
-        // x8 = x8 - preload_thread_locals
-        // The last byte of the signed number LEB128 contains the top 4 bits
-        // from the 32bit negative number (obtained using the shifted 0xF mask)
-        // and 3 bits of leading ones above it (the `or`ing of the `0x70`).
-        // The top bit of the byte is 0 signaling the end of the LEB128 encoding.
-        .cfi_escape     0x16, /* DW_CFA_val_expression */                       \
-                        0x08, /* x8 */                                          \
-                        0x06, /* length 6 */                                    \
-                        0x78, /* DW_OP_breg8 */                                 \
-                        ((-preload_thread_locals) & 0x7F) | 0x80,               \
-                        ((-preload_thread_locals) & (0x7F << 7)) >> 7 | 0x80,   \
-                        ((-preload_thread_locals) & (0x7F << 14)) >> 14 | 0x80, \
-                        ((-preload_thread_locals) & (0x7F << 21)) >> 21 | 0x80, \
-                        ((-preload_thread_locals) & ( 0xF << 28)) >> 28 | 0x70
+        X8_IS_X8_MINUS_PRELOAD_THREAD_LOCALS
         // old gcc version doesn't want to encode bti
         // unless we specify armv8.5-a even though this was in the nop space.
         .inst   0xd503245f // bti     c
@@ -1070,6 +1174,38 @@ _syscallbuf_final_exit_instruction:
 
         .cfi_endproc
         .size _syscall_hook_trampoline_raw, .-_syscall_hook_trampoline_raw
+
+// This code must match encode_extended_jump_aarch64 in Monkeypatcher.cc.
+EXTENDED_JUMP_TEMPLATE_START(_syscall_extended_jump_template)
+        .cfi_return_column 32 // pc
+        .cfi_undefined 32
+        .cfi_def_cfa sp, 0
+        cmp     x8, 1024
+        b.hi    .Ltemplate_nosys
+        movk    x8, preload_thread_locals >> 16, lsl 16
+        X8_IS_X8_MINUS_PRELOAD_THREAD_LOCALS
+        stp     x15, x30, [x8, stub_scratch_2 - preload_thread_locals]
+        REG_AT_REG_OFFSET(0x1e /* x30 */, 8,
+                          (stub_scratch_2 - preload_thread_locals + 8) | 0x80, 0)
+        movz    x30, 0, lsl 32 // _syscall_hook_trampoline_raw
+        movk    x30, 0, lsl 16
+        movk    x30, 0
+        blr     x30
+        // The trampoline has restored x8, and x15 points to the saved x15 and
+        // x30.
+        .cfi_same_value x8
+        REG_AT_REG_OFFSET(0x0f /* x15 */, 15, 0)
+        REG_AT_REG_OFFSET(0x1e /* x30 */, 15, 8)
+        ldp     x15, x30, [x15]
+        .cfi_same_value x15
+        .cfi_same_value x30
+.Ltemplate_return:
+        b       . // syscall return address
+.Ltemplate_nosys:
+        svc     0
+        b       .Ltemplate_return
+        .quad   0 // syscall return address
+EXTENDED_JUMP_TEMPLATE_END(_syscall_extended_jump_template)
 
 #endif /* __aarch64__ */
 

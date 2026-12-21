@@ -529,6 +529,11 @@ struct rrcall_init_preload_params {
     };
   };
   PTR(void) syscallbuf_syscall_hook;
+  /* The templates in syscall_hook.S of the extended jump patches for syscalls
+   * and for trapping instructions. The latter is null on aarch64. These don't
+   * exist in all trace versions, so only read them during recording. */
+  PTR(void) syscall_extended_jump_template;
+  PTR(void) trap_extended_jump_template;
 };
 
 /**
