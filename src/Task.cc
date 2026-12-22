@@ -1389,6 +1389,50 @@ bool Task::get_aarch64_debug_regs(int which, ARM64Arch::user_hwdebug_state *regs
   fallible_ptrace(PTRACE_GETREGSET, which, (void*)&iov);
   return errno == 0;
 }
+bool Task::set_aarch64_internal_hw_breakpoint(remote_code_ptr ip) {
+  ARM64Arch::user_hwdebug_state bps;
+  memset(&bps, 0, sizeof(bps));
+  if (!get_aarch64_debug_regs(NT_ARM_HW_BREAK, &bps)) {
+    return false;
+  }
+  int max_bp = min<int>(bps.dbg_info & 0xff, 16);
+  if (aarch64_internal_hw_breakpoint_slot >= 0) {
+    if (aarch64_internal_hw_breakpoint_slot < max_bp) {
+      memset(&bps.dbg_regs[aarch64_internal_hw_breakpoint_slot], 0,
+             sizeof(bps.dbg_regs[0]));
+    }
+    aarch64_internal_hw_breakpoint_slot = -1;
+  } else if (ip.is_null()) {
+    return true;
+  }
+  if (!ip.is_null()) {
+    int slot = -1;
+    for (int i = 0; i < max_bp; ++i) {
+      if (!bps.dbg_regs[i].ctrl.enabled) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot < 0) {
+      return false;
+    }
+    ARM64Arch::hw_breakpoint_ctrl ctrl;
+    memset(&ctrl, 0, sizeof(ctrl));
+    ctrl.enabled = 1;
+    ctrl.priv = ARM_PRIV_EL0;
+    ctrl.type = ARM_WATCH_EXEC;
+    // One A64 instruction.
+    ctrl.length = 0xf;
+    bps.dbg_regs[slot].addr = ip.register_value();
+    bps.dbg_regs[slot].ctrl = ctrl;
+    aarch64_internal_hw_breakpoint_slot = slot;
+  }
+  if (!set_aarch64_debug_regs(NT_ARM_HW_BREAK, &bps, max_bp)) {
+    aarch64_internal_hw_breakpoint_slot = -1;
+    return false;
+  }
+  return true;
+}
 std::vector<uint8_t> Task::pac_keys(bool *ok)
 {
   std::vector<uint8_t> pac_data(
@@ -1435,6 +1479,9 @@ bool Task::set_pac_keys(const std::vector<uint8_t> &)
 }
 bool Task::set_aarch64_debug_regs(int, ARM64Arch::user_hwdebug_state *, size_t) {
   FATAL() << "Reached aarch64 code path on non-aarch64 system";
+  return false;
+}
+bool Task::set_aarch64_internal_hw_breakpoint(remote_code_ptr) {
   return false;
 }
 bool Task::get_aarch64_debug_regs(int, ARM64Arch::user_hwdebug_state *regs) {
