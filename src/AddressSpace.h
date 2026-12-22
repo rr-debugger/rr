@@ -756,6 +756,35 @@ public:
 
   void at_preload_init(Task* t);
 
+  /**
+   * The extended jump patches that patch events recorded in the trace created
+   * in this address space, by start address. Only populated during replay.
+   * The application can unmap one, so check the mapping before using it.
+   */
+  const std::map<remote_ptr<uint8_t>, PatchStub>& patch_stubs() const {
+    return patch_stubs_;
+  }
+  void add_patch_stub(const PatchStub& stub) { patch_stubs_[stub.start] = stub; }
+  /**
+   * The extended jump patch that contains |addr|, if it's mapped.
+   */
+  const PatchStub* patch_stub_containing(remote_ptr<void> addr);
+
+  /**
+   * librrpreload's rr_jit_debug_info. During replay, only use this if
+   * patch_stubs() isn't empty: older librrpreloads don't have it.
+   */
+  struct JitDebugInfo {
+    remote_ptr<void> descriptor;
+    remote_code_ptr register_code;
+    remote_ptr<void> syscall_object;
+    remote_ptr<void> syscall_signal_frame_object;
+    remote_ptr<void> trap_object;
+    remote_ptr<void> syscall_ret_object;
+    remote_ptr<void> syscall_pop_ret_object;
+  };
+  const JitDebugInfo& jit_debug_info() const { return jit_debug_info_; }
+
   /* The address of the syscall instruction from which traced syscalls made by
    * the syscallbuf will originate. */
   remote_code_ptr traced_syscall_ip() const { return traced_syscall_ip_; }
@@ -1307,6 +1336,9 @@ private:
   remote_ptr<void> vdso_start_addr;
   // The monkeypatcher that's handling this address space.
   std::unique_ptr<Monkeypatcher> monkeypatch_state;
+  // See patch_stubs().
+  std::map<remote_ptr<uint8_t>, PatchStub> patch_stubs_;
+  JitDebugInfo jit_debug_info_;
   // The watchpoints set for tasks in this VM.  Watchpoints are
   // programmed per Task, but we track them per address space on
   // behalf of debuggers that assume that model.

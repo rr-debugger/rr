@@ -2017,6 +2017,13 @@ void ReplaySession::apply_patch_data(ReplayTask* t) {
 
   // Now replay all data records.
   t->apply_all_data_records_from_trace();
+
+  if (trace_frame.event().type() == EV_PATCH_SYSCALL) {
+    const PatchStub& stub = trace_frame.event().PatchSyscall().stub;
+    if (stub.size) {
+      t->vm()->add_patch_stub(stub);
+    }
+  }
 }
 
 Completion ReplaySession::patch_next_syscall(

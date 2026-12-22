@@ -3,7 +3,7 @@ import pexpect, re, signal, sys, time, os
 __all__ = [ 'expect_rr', 'expect_list', 'expect_debugger',
             'restart_replay', 'interrupt_gdb', 'expect_gdb', 'send_gdb',
             'ok', 'failed', 'iterlines_both', 'last_match', 'get_exe_arch',
-            'get_gdb_version', 'breakpoint_at_function',
+            'get_gdb_version', 'get_lldb_version', 'breakpoint_at_function',
             'watchpoint_at_address', 'cont', 'backtrace', 'up',
             'expect_breakpoint_stop', 'expect_watchpoint_stop',
             'expect_history_end', 'history_end_regex',
@@ -227,6 +227,15 @@ def get_gdb_version():
     expect_gdb(r'(\d+.\d+)')
     global child
     return float(child.match.group(1))
+
+def get_lldb_version():
+    '''Return the LLDB version'''
+    send_lldb('version')
+    expect_debugger(r'lldb version (\d+\.\d+)')
+    global child
+    version = float(child.match.group(1))
+    expect_debugger(r'\(rr\)')
+    return version
 
 # Internal helpers
 def clean_up():
