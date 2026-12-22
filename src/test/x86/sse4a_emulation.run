@@ -1,0 +1,37 @@
+source `dirname $0`/util.sh
+
+lib=libsse4a_emulation_code.so
+sse4a_lib=$RESOURCE_PATH/lib/rr/libsse4a_emulation_code_sse4a.so
+
+if [[ $bitness != "_32" ]] && grep -qw sse4a /proc/cpuinfo; then
+    # This CPU has SSE4a, so record the code with the SSE4a instructions.
+    mkdir sse4a_lib
+    cp $sse4a_lib sse4a_lib/$lib
+    export LD_LIBRARY_PATH=$PWD/sse4a_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+    recorded_sse4a=y
+fi
+
+# Use short timeslices, so that context switches interrupt the test's loops,
+# also at and right after SSE4a instructions.
+RECORD_ARGS="-c 20000"
+compare_test EXIT-SUCCESS
+
+if [[ $TEST_REMIX != "" && $bitness != "_32" ]]; then
+    if [[ $recorded_sse4a == "" ]]; then
+        # The recording ran the code without SSE4a instructions. Replace the
+        # trace's copy of it with the same code with SSE4a instructions.
+        pack || failed "'rr pack' failed"
+        copies=`ls latest-trace/*_$lib 2> /dev/null`
+        if [[ "$copies" == "" ]]; then
+            failed "The trace has no copy of $lib"
+        fi
+        for copy in $copies; do
+            rm -f $copy
+            cp $sse4a_lib $copy
+        done
+    fi
+    _RR_TRACE_DIR="$workdir" test-monitor $TIMEOUT remix.err \
+        rr $GLOBAL_OPTIONS remix --force-emulate-sse4a NullTool \
+        1> remix.out 2> remix.err
+    check_remix EXIT-SUCCESS
+fi

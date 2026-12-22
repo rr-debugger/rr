@@ -46,9 +46,18 @@ extern bool correct_rcp_rsqrt;
 extern bool correct_lzcnt;
 extern bool correct_tzcnt;
 extern bool correct_xsave_region_format;
+// Emulate SSE4a instructions
+extern bool emulate_sse4a;
 extern app_pc stop_pc;
 extern uint64_t tracee_xcr0;
 extern uint8_t rcp_rsqrt_input_operand[16];
+/**
+ * The operands of an EXTRQ or INSERTQ being emulated: generated code stores the
+ * instruction's destination register in sse4a_operands[0..1] and its source
+ * register in sse4a_operands[2..3], calls emulate_extrq_insertq_stub, and
+ * loads the destination register back from sse4a_operands[0..1].
+ */
+extern uint64_t sse4a_operands[4];
 
 extern bool conditional_branch_taken;
 
@@ -93,6 +102,8 @@ void wx_sighandler_internal(void);
 // If pending_fip is non-null, copy it back to our CPU's FIP.
 void flush_pending_fip(void);
 void handle_xsave(int opcode, void* tracee_xsave_region);
+// Compute the result of the EXTRQ or INSERTQ in sse4a_operands.
+void emulate_extrq_insertq(int opcode);
 }
 
 const uint64_t RFLAG_TF = 0x100;
