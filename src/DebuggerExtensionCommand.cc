@@ -2,6 +2,8 @@
 
 #include "DebuggerExtensionCommand.h"
 
+#include <sstream>
+
 #include "ReplayTask.h"
 #include "TraceFrame.h"
 #include "log.h"
@@ -173,6 +175,34 @@ static RefreshDebuggerExtensionCommand seek(
       return string("Seeked to event ") +
         to_string(gdb_server.timeline()->mark().time());
 });
+
+static SimpleDebuggerExtensionCommand patch_stub(
+    "rr-patch-stub",
+    "For debuggers' unwinders: describe the extended jump patch (syscall\n"
+    "patch stub) that contains the address ADDR (default: the current pc).\n"
+    "Prints nothing if there is none, or if the recording doesn't describe\n"
+    "it. Otherwise prints start=ADDR template=ADDR return=ADDR. The template\n"
+    "is a copy of the stub's code in librrpreload whose CFI also applies to\n"
+    "the stub, except that the return address is the one given here.",
+    [](GdbServer& gdb_server, Task* t, const vector<string>& args) {
+      gdb_server.set_debugger_unwinds_patch_stubs();
+      uint64_t addr = t->ip().register_value();
+      if (!args.empty()) {
+        char* end;
+        addr = strtoull(args[0].c_str(), &end, 0);
+        if (args[0].empty() || *end) {
+          return string("Invalid address ") + args[0];
+        }
+      }
+      const PatchStub* stub = t->vm()->patch_stub_containing(addr);
+      if (!stub) {
+        return string();
+      }
+      stringstream ss;
+      ss << "start=" << stub->start << " template=" << stub->template_addr
+         << " return=" << stub->return_addr;
+      return ss.str();
+    });
 
 static int gNextCheckpointId = 0;
 

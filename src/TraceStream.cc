@@ -466,6 +466,14 @@ void TraceWriter::write_frame(RecordTask* t, const Event& ev,
       } else {
         event.setPatchSyscall(Void());
       }
+      if (ev.PatchSyscall().stub.size) {
+        const PatchStub& stub = ev.PatchSyscall().stub;
+        auto s = frame.initPatchStub();
+        s.setStart(stub.start.as_int());
+        s.setSize(stub.size);
+        s.setReturnAddr(stub.return_addr.as_int());
+        s.setTemplateAddr(stub.template_addr.as_int());
+      }
       break;
     case EV_SYSCALLBUF_ABORT_COMMIT:
       event.setSyscallbufAbortCommit(Void());
@@ -760,6 +768,15 @@ TraceFrame TraceReader::read_frame(FrameTime skip_before) {
     default:
       FATAL() << "Event type not supported";
       break;
+  }
+
+  if (ret.ev.type() == EV_PATCH_SYSCALL && frame.hasPatchStub()) {
+    auto s = frame.getPatchStub();
+    PatchStub& stub = ret.ev.PatchSyscall().stub;
+    stub.start = s.getStart();
+    stub.size = s.getSize();
+    stub.return_addr = s.getReturnAddr();
+    stub.template_addr = s.getTemplateAddr();
   }
 
   return ret;

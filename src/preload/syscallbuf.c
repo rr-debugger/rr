@@ -784,6 +784,10 @@ static void __attribute__((constructor)) init_process(void) {
   extern char _syscallbuf_code_start;
   extern char _syscallbuf_code_end;
   extern char do_breakpoint_fault_addr;
+  extern RR_HIDDEN char _syscall_extended_jump_template;
+#if defined(__i386__) || defined(__x86_64__)
+  extern RR_HIDDEN char _trap_extended_jump_template;
+#endif
 
 #if defined(__i386__)
   extern RR_HIDDEN void __morestack(void);
@@ -1141,6 +1145,12 @@ static void __attribute__((constructor)) init_process(void) {
   params.breakpoint_instr_addr = &do_breakpoint_fault_addr;
   params.breakpoint_mode_sentinel = -1;
   params.syscallbuf_syscall_hook = (void*)syscall_hook;
+  params.syscall_extended_jump_template = &_syscall_extended_jump_template;
+#if defined(__i386__) || defined(__x86_64__)
+  params.trap_extended_jump_template = &_trap_extended_jump_template;
+#else
+  params.trap_extended_jump_template = NULL;
+#endif
 
   // We must not make any call into the syscall buffer in the init function
   // in case a signal is delivered to us during initialization.

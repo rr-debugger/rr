@@ -9,6 +9,7 @@
 
 #include "preload/preload_interface.h"
 
+#include "Event.h"
 #include "remote_code_ptr.h"
 #include "remote_ptr.h"
 
@@ -101,7 +102,9 @@ public:
 
   void init_dynamic_syscall_patching(
       RecordTask* t, int syscall_patch_hook_count,
-      remote_ptr<syscall_patch_hook> syscall_patch_hooks);
+      remote_ptr<syscall_patch_hook> syscall_patch_hooks,
+      remote_ptr<uint8_t> syscall_extended_jump_template,
+      remote_ptr<uint8_t> trap_extended_jump_template);
 
   /**
    * Try to allocate a stub from the sycall patching stub buffer. Returns null
@@ -159,6 +162,22 @@ public:
    * Addresses/lengths of syscallbuf stubs.
    */
   std::map<remote_ptr<uint8_t>, patched_syscall> syscallbuf_stubs;
+
+  /**
+   * If the last successful patch created an extended jump patch, move its
+   * description into |ev|, the event that records the patch.
+   */
+  void take_new_stub(PatchSyscallEvent& ev) {
+    ev.stub = new_stub;
+    new_stub = PatchStub();
+  }
+  // Set by the last successful patch, until take_new_stub().
+  PatchStub new_stub;
+
+  // The preload library's templates of the extended jump patches for syscalls
+  // and for trapping instructions.
+  remote_ptr<uint8_t> syscall_extended_jump_template;
+  remote_ptr<uint8_t> trap_extended_jump_template;
 
 private:
   void patch_dl_runtime_resolve(RecordTask* t, ElfReader& reader,

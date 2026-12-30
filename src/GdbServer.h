@@ -90,6 +90,14 @@ public:
 
   void expect_phantom_continue() { dbg->expect_phantom_continue(); }
 
+  /**
+   * Called when the debugger uses the rr-patch-stub command to unwind
+   * out of extended jump patches. From then on, it sees the real stack there.
+   */
+  void set_debugger_unwinds_patch_stubs() {
+    debugger_unwinds_patch_stubs = true;
+  }
+
 private:
   GdbServer(std::unique_ptr<GdbServerConnection>& connection, Task* t,
             ReplayTimeline* timeline, const Target& target);
@@ -258,6 +266,8 @@ private:
   bool interrupt_pending;
   // True when a user has run to exit before attaching the debugger.
   bool exit_sigkill_pending;
+  // See set_debugger_unwinds_patch_stubs().
+  bool debugger_unwinds_patch_stubs;
 
   // Exactly one of the following two pointers is null.
   ReplayTimeline* timeline_;
