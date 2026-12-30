@@ -1364,6 +1364,14 @@ bool AddressSpace::notify_watchpoint_fired(uintptr_t debug_status,
   return triggered;
 }
 
+void AddressSpace::notify_emulated_access(const MemoryRange& range) {
+  for (auto& it : watchpoints) {
+    if ((it.second.watched_bits() & READ_BIT) && it.first.intersects(range)) {
+      it.second.changed = true;
+    }
+  }
+}
+
 static const int remix_ignore_flags =
   Task::IS_AUTO_REMOTE_MEMORY |
   Task::IS_INITIAL_DATA_FOR_MAPPING;

@@ -678,6 +678,14 @@ public:
       remote_ptr<void> hit_addr,
       remote_code_ptr address_of_singlestep_start);
   /**
+   * Notify that rr accessed |range| on behalf of the tracee, e.g. when
+   * emulating an instruction, so no debug status reports it. Watchpoints
+   * that watch reads (which on x86 means reads and writes) and overlap
+   * |range| are marked as triggered. Write watchpoints are handled by
+   * notify_written, which checks whether their value changed.
+   */
+  void notify_emulated_access(const MemoryRange& range);
+  /**
    * Return true if any watchpoint has fired. Will keep returning true until
    * consume_watchpoint_changes() is called.
    */
