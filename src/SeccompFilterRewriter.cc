@@ -114,8 +114,13 @@ static void install_patched_seccomp_filter_arch(
   if (!t->regs().syscall_failed()) {
     if (is_seccomp_syscall(t->regs().original_syscallno(), t->arch()) &&
         (t->regs().arg2() & SECCOMP_FILTER_FLAG_TSYNC)) {
-      for (Task* tt : t->thread_group()->task_set()) {
-        static_cast<RecordTask*>(tt)->prctl_seccomp_status = 2;
+      // Without TSYNC_ESRCH, a failed TSYNC returns the conflicting sibling
+      // TID (> 0) with no filters attached.
+      if (ret == 0 ||
+          ((t->regs().arg2() & SECCOMP_FILTER_FLAG_NEW_LISTENER) && ret >= 0)) {
+        for (Task* tt : t->thread_group()->task_set()) {
+          static_cast<RecordTask*>(tt)->prctl_seccomp_status = 2;
+        }
       }
     } else {
       t->prctl_seccomp_status = 2;

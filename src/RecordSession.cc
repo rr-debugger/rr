@@ -818,7 +818,7 @@ bool RecordSession::handle_ptrace_event(RecordTask** t_ptr,
           // handle_seccomp_errno() handle.
           syscall_not_restarted(t, true);
         }
-        switch (real_result & SECCOMP_RET_ACTION) {
+        switch (real_result & SECCOMP_RET_ACTION_FULL) {
           case SECCOMP_RET_TRAP:
             LOG(debug) << "  seccomp trap for syscall: "
                        << syscall_name(syscallno, t->arch());
@@ -830,6 +830,7 @@ bool RecordSession::handle_ptrace_event(RecordTask** t_ptr,
                        << syscall_name(syscallno, t->arch());
             handle_seccomp_errno(t, step_state, real_result_data);
             break;
+          case SECCOMP_RET_KILL_PROCESS:
           case SECCOMP_RET_KILL:
             LOG(debug) << "  seccomp kill for syscall: "
                        << syscall_name(syscallno, t->arch());
