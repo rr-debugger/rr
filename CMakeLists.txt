@@ -1497,6 +1497,7 @@ set(BASIC_TESTS
   seccomp_sigsys_syscallbuf
   x86/seccomp_stop_remote_syscall
   seccomp_tsync
+  seccomp_tsync_fail
   seccomp_veto_exec
   seccomp_veto_exit
   x86/self_modifying_code
