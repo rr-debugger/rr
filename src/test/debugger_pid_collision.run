@@ -1,0 +1,12 @@
+source `dirname $0`/util.sh
+
+# Replay in a new PID namespace where an unrelated process has the recorded
+# pid. This can happen when a trace was recorded in a different container.
+record breakpoint$bitness
+pid=$(do_ps | awk 'NR == 2 { print $1 }')
+if ! bash $TESTDIR/pid_in_use.sh $pid true; then
+    skipped_msg "can't give pid $pid to another process"
+    exit
+fi
+RR_EXE="bash $TESTDIR/pid_in_use.sh $pid $RR_EXE"
+debug

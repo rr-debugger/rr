@@ -196,6 +196,27 @@ static void push_gdb_target_remote_cmd(vector<string>& vec, int socket_domain,
   vec.push_back(ss.str());
 }
 
+// By default, LLDB assumes that the process it connects to is running on this
+// machine: it looks up the pid in /proc and debugs whatever executable it finds
+// there. We report the recorded pid, which may now belong to an unrelated
+// process, especially if the trace was recorded in another PID namespace.
+// The remote-linux platform doesn't look at local processes, so LLDB keeps the
+// executable we give it.
+static void push_lldb_target_create_cmd(vector<string>& vec,
+                                        const string& exe_image) {
+  // Use the same quoting as the lldb driver does for its file argument.
+  string quoted = "\"";
+  for (char c : exe_image) {
+    if (c == '"' || c == '\\') {
+      quoted += '\\';
+    }
+    quoted += c;
+  }
+  quoted += '"';
+  vec.push_back("-o");
+  vec.push_back("target create --platform remote-linux " + quoted);
+}
+
 static void push_lldb_target_remote_cmd(vector<string>& vec, int socket_domain,
                                         const string& host,
                                         unsigned short port) {
@@ -227,16 +248,17 @@ vector<string> debugger_launch_command(Task* t, int socket_domain,
     case DebuggerType::GDB:
       push_default_gdb_options(cmd, serve_files);
       push_gdb_target_remote_cmd(cmd, socket_domain, host, port);
+      cmd.push_back(t->vm()->exe_image());
       break;
     case DebuggerType::LLDB:
       cmd.push_back("--source-quietly");
+      push_lldb_target_create_cmd(cmd, t->vm()->exe_image());
       push_lldb_target_remote_cmd(cmd, socket_domain, host, port);
       break;
     default:
       FATAL() << "Unknown debugger type";
       break;
   }
-  cmd.push_back(t->vm()->exe_image());
   saved_debugger_launch_command = to_shell_string(cmd);
   return cmd;
 }
@@ -309,12 +331,14 @@ void launch_debugger(ScopedFd& params_pipe_fd,
         push_gdb_target_remote_cmd(cmd, socket_domain, host, port);
       }
       cmd.insert(cmd.end(), options_attached.begin(), options_attached.end());
+      cmd.push_back(params.exe_image);
 
       env.push_back("GDB_UNDER_RR=1");
       break;
     }
     case DebuggerType::LLDB: {
       cmd.push_back("--source-quietly");
+      push_lldb_target_create_cmd(cmd, params.exe_image);
       // LLDB 'command script import' requires the file to end in '.py'.
       string new_name = file.name + ".py";
       if (::syscall(SYS_renameat2, AT_FDCWD, file.name.c_str(), AT_FDCWD, new_name.c_str(),
@@ -337,8 +361,6 @@ void launch_debugger(ScopedFd& params_pipe_fd,
       FATAL() << "Unknown debugger type";
       break;
   }
-
-  cmd.push_back(params.exe_image);
 
   LOG(debug) << "launching " << to_shell_string(cmd);
 
