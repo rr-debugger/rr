@@ -1384,7 +1384,19 @@ Completion ReplaySession::emulate_async_signal(
       if (is_x86_string_instruction_at(t, ip)) {
         try_hardware_breakpoint = false;
       }
-      if (!try_hardware_breakpoint || !t->hpc->try_set_hardware_breakpoint(regs)) {
+      bool did_set_ptrace_hw_breakpoint = false;
+#ifdef __aarch64__
+      // Perf breakpoints can't be used on AArch64 (see
+      // PerfCounters::try_set_hardware_breakpoint), so use ptrace. A hit is
+      // reported like a watchpoint, before the instruction executes, and
+      // falls through the checks above to get here again.
+      did_set_ptrace_hw_breakpoint = try_hardware_breakpoint &&
+        t->set_aarch64_ptrace_hw_breakpoint(ip);
+#endif
+      if (did_set_ptrace_hw_breakpoint) {
+        // Nothing else to set.
+      } else if (!try_hardware_breakpoint ||
+                 !t->hpc->try_set_hardware_breakpoint(regs)) {
         t->vm()->add_breakpoint(ip, BKPT_INTERNAL);
 
         if (in_syscallbuf_syscall_hook) {
@@ -1396,6 +1408,11 @@ Completion ReplaySession::emulate_async_signal(
       }
       continue_or_step(t, constraints, RESUME_UNLIMITED_TICKS);
       SIGTRAP_run_command = constraints.command;
+#ifdef __aarch64__
+      if (did_set_ptrace_hw_breakpoint && !t->seen_ptrace_exit_event()) {
+        t->set_aarch64_ptrace_hw_breakpoint(nullptr);
+      }
+#endif
     } else {
       /* Case (3) above: we can't put a breakpoint
        * on the $ip, because resuming execution
