@@ -1,0 +1,6 @@
+source `dirname $0`/util.sh
+# Without the syscallbuf there are no extended jump patches.
+skip_if_no_syscall_buf
+# LLDB only uses the first JIT interface it finds.
+record $TESTNAME
+debug_gdb_only extended_jump_patch_stepi

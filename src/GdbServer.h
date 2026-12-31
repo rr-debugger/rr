@@ -323,6 +323,60 @@ private:
   std::unordered_map<int, SavedRegisters> saved_register_states;
 
   std::vector<GdbServerRegister> register_description;
+
+  /**
+   * The GDB JIT interface through which we describe the debuggee's extended
+   * jump patches to the debugger (see rr_jit_debug_info). We serve the
+   * contents of librrpreload's __jit_debug_descriptor, and keep the code
+   * entries and their ELF images in debugger memory. When the debuggee has a
+   * patch the entries don't describe, we add an entry and report a stop at
+   * __jit_debug_register_code, as if the task had called it.
+   */
+  struct JitState {
+    // The address space the entries describe.
+    AddressSpaceUid vm;
+    // Start addresses of the patches the entries describe.
+    std::set<remote_ptr<uint8_t>> described;
+    // ... and of those we decided not to describe because they aren't mapped
+    // any more.
+    std::set<remote_ptr<uint8_t>> considered;
+    // The jit_code_entry addresses, in list order. Each entry's image
+    // follows it. The last entry is the descriptor's relevant_entry.
+    std::vector<remote_ptr<void>> entries;
+    // While we report the task stopped at __jit_debug_register_code: the task,
+    // its real pc, which the debugger sees as the return address (at fake_sp
+    // on x86, in x30 on aarch64), and the stack pointer it sees.
+    TaskUid stopped_task;
+    remote_code_ptr return_pc;
+    remote_ptr<void> fake_sp;
+    // Whether the debugger has read the descriptor since that stop.
+    bool descriptor_read = false;
+    // The debugger doesn't read the descriptor at our stops, so don't report
+    // any more.
+    bool ignored = false;
+  };
+  JitState jit;
+  // The address the debugger gave us for __jit_debug_descriptor, in
+  // jit_descriptor_vm. This works around a gdb bug: if the program has a
+  // __jit_debug_descriptor too, gdb uses its address for librrpreload's symbol
+  // as well. gdb assumes that the program's variable is a copy relocation of
+  // the library's, even if the library always uses its own (see
+  // minimal_symbol::maybe_copied in gdb; gdb 10.1, 15.1 and the development
+  // version of December 2026 are affected). So at our stops, we serve our
+  // descriptor at this address too.
+  AddressSpaceUid jit_descriptor_vm;
+  remote_ptr<void> jit_descriptor_for_debugger;
+
+  std::vector<GdbServerConnection::ThreadInfo> thread_info(
+      const Session& session);
+  void reset_jit_state();
+  bool jit_describes(Task* t, remote_code_ptr ip);
+  bool add_jit_entry(Task* t);
+  bool maybe_report_jit_event(Task* t);
+  bool finish_jit_event(const GdbRequest& req);
+  Registers regs_for_debugger(Task* t);
+  void intercept_jit_mem_request(Task* target, const GdbRequest& req,
+                                 std::vector<uint8_t>* result);
 };
 
 } // namespace rr

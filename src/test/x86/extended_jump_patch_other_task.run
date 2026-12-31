@@ -1,0 +1,3 @@
+source `dirname $0`/util.sh
+skip_if_test_32_bit
+debug_test_gdb_only

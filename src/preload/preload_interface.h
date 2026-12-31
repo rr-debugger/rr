@@ -489,6 +489,30 @@ enum syscallbuf_fd_classes {
 #define CURRENT_INIT_PRELOAD_PARAMS_VERSION 2
 
 /**
+ * How rr's debugger server describes the extended jump patches to debuggers:
+ * through librrpreload's GDB JIT interface symbols (__jit_debug_descriptor and
+ * __jit_debug_register_code), using librrpreload's objects made from
+ * extended_jump_template.S. The tracee never uses any of this. rr serves the
+ * descriptor's contents, and reports stops at the register function when there
+ * are new patches.
+ */
+TEMPLATE_ARCH
+struct rr_jit_debug_info {
+  PTR(void) descriptor;
+  PTR(void) register_code;
+  /* For patched syscalls */
+  PTR(void) syscall_object;
+  /* The same, but marked as a signal frame. Only on aarch64, otherwise null. */
+  PTR(void) syscall_signal_frame_object;
+  /* For patched trapping instructions. Only on x86, otherwise null. */
+  PTR(void) trap_object;
+  /* For patched syscalls whose hook also executes the 'ret' or
+   * 'pop %rdx; pop %rsi; ret' that follows. Only on x86-64, otherwise null. */
+  PTR(void) syscall_ret_object;
+  PTR(void) syscall_pop_ret_object;
+};
+
+/**
  * Packs up the parameters passed to |SYS_rrcall_init_preload|.
  * We use this struct because it's a little cleaner.
  * When evolving this struct, add new fields at the end and don't
@@ -503,7 +527,9 @@ struct rrcall_init_preload_params {
   int syscallbuf_enabled;
   int syscall_patch_hook_count;
   PTR(struct syscall_patch_hook) syscall_patch_hooks;
-  PTR(void) unused;
+  /* Unused (and uninitialized) before rr recorded extended jump patches in
+   * the trace, so only trust it in recordings that have them. */
+  PTR_ARCH(struct rr_jit_debug_info) jit_debug_info;
   PTR(void) syscallbuf_code_start;
   PTR(void) syscallbuf_code_end;
   PTR(void) get_pc_thunks_start;

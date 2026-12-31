@@ -339,6 +339,20 @@ struct MemRange {
   end @1 :RemotePtr;
 }
 
+# An extended jump patch: the code that a patched syscall or trapping
+# instruction jumps to. While a thread is in it, its caller is the patched code
+# at returnAddr, unless poppedStack is set.
+struct PatchStub {
+  start @0 :RemotePtr;
+  size @1 :UInt32;
+  returnAddr @2 :RemotePtr;
+  # Whether it's for a trapping instruction, not a syscall.
+  trappingInstruction @3 :Bool;
+  # If not 0, the hook also executes the patched function's 'ret' instead of
+  # going back to returnAddr, and pops this many bytes from its stack.
+  poppedStack @4 :UInt32;
+}
+
 # The 'events' file is a sequence of these.
 struct Frame {
   tid @0 :Tid;
@@ -360,6 +374,9 @@ struct Frame {
   # function, otherwise zero.
   # For legacy reasons this lives here but it only applies to sched events.
   inSyscallbufSyscallHook @30 :UInt64;
+  # For patch events: the extended jump patch that the event created, if any.
+  # Older recordings don't have this field.
+  patchStub @33 :PatchStub;
   event :union {
     instructionTrap @7 :Void;
     patchSyscall @8 :Void;

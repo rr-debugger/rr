@@ -1073,4 +1073,31 @@ _syscallbuf_final_exit_instruction:
 
 #endif /* __aarch64__ */
 
+/* The objects that the build makes from extended_jump_template.S. rr reads
+   them, this library doesn't use them. */
+#define EXTENDED_JUMP_OBJECT(name, file) \
+        .p2align 3;                      \
+        .global name;                    \
+        .hidden name;                    \
+        .type name, @object;             \
+name:                                    \
+        .incbin file;                    \
+        .size name, .-name
+
+        .section .rodata
+EXTENDED_JUMP_OBJECT(_extended_jump_syscall_object,
+                     EXTENDED_JUMP_SYSCALL_OBJECT)
+#if defined(__aarch64__)
+EXTENDED_JUMP_OBJECT(_extended_jump_syscall_signal_frame_object,
+                     EXTENDED_JUMP_SYSCALL_SIGNAL_FRAME_OBJECT)
+#else
+EXTENDED_JUMP_OBJECT(_extended_jump_trap_object, EXTENDED_JUMP_TRAP_OBJECT)
+#endif
+#if defined(__x86_64__)
+EXTENDED_JUMP_OBJECT(_extended_jump_syscall_ret_object,
+                     EXTENDED_JUMP_SYSCALL_RET_OBJECT)
+EXTENDED_JUMP_OBJECT(_extended_jump_syscall_pop_ret_object,
+                     EXTENDED_JUMP_SYSCALL_POP_RET_OBJECT)
+#endif
+
         .section .note.GNU-stack,"",@progbits

@@ -789,6 +789,9 @@ public:
 
   bool hwbreak_supported() const { return hwbreak_supported_; }
   bool swbreak_supported() const { return swbreak_supported_; }
+  bool debugger_is_lldb() const {
+    return debugger_type == DebuggerType::LLDB;
+  }
   bool multiprocess_supported() const { return multiprocess_supported_; }
 
   bool is_pass_signal(int sig);
