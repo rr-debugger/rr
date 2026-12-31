@@ -1733,6 +1733,69 @@ static bool file_may_need_instrumentation(const AddressSpace::Mapping& map) {
     fsname.find("ld", file_part) != string::npos;
 }
 
+/**
+ * Outline atomics helpers (from libgcc's lse.S) all start with
+ *
+ *   adrp x16, __aarch64_have_lse_atomics
+ *   ldrb w16, [x16, :lo12:__aarch64_have_lse_atomics]
+ *   cbz  w16, <LL/SC implementation>
+ *
+ * `__aarch64_have_lse_atomics` is a hidden symbol so we can only find it by
+ * name if the file (or its debuginfo) has a `.symtab`, which distribution
+ * builds of ld.so often don't. In that case find it from the code mapped at
+ * `start` instead and set it, so that the code that runs before the flag is
+ * initialized doesn't use LL/SC.
+ */
+static void patch_aarch64_have_lse_atomics_by_scan(RecordTask* t,
+                                                   remote_ptr<void> start,
+                                                   size_t size) {
+  vector<uint32_t> code(size / sizeof(uint32_t));
+  ssize_t nread = t->read_bytes_fallible(start, code.size() * sizeof(uint32_t),
+                                         code.data());
+  if (nread < (ssize_t)(3 * sizeof(uint32_t))) {
+    return;
+  }
+  size_t ninsns = nread / sizeof(uint32_t);
+  map<remote_ptr<void>, int> candidates;
+  for (size_t i = 0; i + 2 < ninsns; ++i) {
+    uint32_t adrp = code[i];
+    // adrp x16, ... ; ldrb w16, [x16, #imm] ; cbz w16, .+12
+    if ((adrp & 0x9f00001f) != 0x90000010 ||
+        (code[i + 1] & 0xffc003ff) != 0x39400210 ||
+        code[i + 2] != 0x34000070) {
+      continue;
+    }
+    // The page offset in adrp is a signed 21-bit number, with the low two bits
+    // in bits 29-30 and the rest in bits 5-23.
+    uint64_t imm21 = (((adrp >> 5) & 0x7ffff) << 2) | ((adrp >> 29) & 3);
+    // Sign-extend it: move its sign bit to bit 63, then shift it back
+    // arithmetically.
+    int64_t page_offset = (int64_t)(imm21 << 43) >> 43;
+    uint64_t pc = start.as_int() + i * sizeof(uint32_t);
+    uint64_t addr = (pc & ~(uint64_t)0xfff) + ((uint64_t)page_offset << 12) +
+                    ((code[i + 1] >> 10) & 0xfff);
+    ++candidates[remote_ptr<void>(addr)];
+  }
+  for (auto& c : candidates) {
+    // Every atomic operation has its own helper so there must be
+    // more than one user of the flag.
+    if (c.second < 2 || !t->vm()->has_mapping(c.first)) {
+      continue;
+    }
+    auto& km = t->vm()->mapping_of(c.first).map;
+    if (!(km.prot() & PROT_WRITE) || (km.flags() & MAP_SHARED)) {
+      continue;
+    }
+    bool ok = true;
+    static const char one = 1;
+    t->write_bytes_helper(c.first, sizeof(one), &one, &ok);
+    if (ok) {
+      LOG(debug) << "Set __aarch64_have_lse_atomics at " << c.first;
+      t->record_local(c.first, sizeof(one), &one);
+    }
+  }
+}
+
 void Monkeypatcher::patch_after_mmap(RecordTask* t, remote_ptr<void> start,
                                      size_t size, size_t offset_bytes, uint64_t prot,
                                      int child_fd, MmapMode mode) {
@@ -1766,6 +1829,7 @@ void Monkeypatcher::patch_after_mmap(RecordTask* t, remote_ptr<void> start,
   }
 
   ElfFileReader reader(open_fd, t->arch());
+  bool found_have_lse_atomics = false;
   auto patch_with_symbols = [&](ElfFileReader& sym_reader) -> void {
     SymbolTable syms = sym_reader.read_symbols(".symtab", ".strtab");
     switch (t->arch()) {
@@ -1809,6 +1873,7 @@ void Monkeypatcher::patch_after_mmap(RecordTask* t, remote_ptr<void> start,
             // Patch the __aarch64_have_lse_atomics variable to ensure that LSE
             // atomics are always used even if init_lse_atomics hasn't been called
             // yet (or at all).
+            found_have_lse_atomics = true;
             static const char one = 1;
             set_and_record_bytes(t, reader, syms.addr(i), &one, sizeof(one),
                                  start, size, offset_bytes, prot);
@@ -1825,6 +1890,10 @@ void Monkeypatcher::patch_after_mmap(RecordTask* t, remote_ptr<void> start,
   if (debug_fd.is_open()) {
     ElfFileReader debug_reader(debug_fd, t->arch());
     patch_with_symbols(debug_reader);
+  }
+  if (t->arch() == aarch64 && !found_have_lse_atomics &&
+      (prot & PROT_EXEC)) {
+    patch_aarch64_have_lse_atomics_by_scan(t, start, size);
   }
 }
 
